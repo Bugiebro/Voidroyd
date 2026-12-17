@@ -32,34 +32,33 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
   });
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060B16]/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-3xl bg-[#111B30] border border-white/10 rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-white/10 flex items-center justify-between gap-4 bg-[#16233E]">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#05060A]/85 p-4">
+      <div className="retro-panel w-full max-w-3xl overflow-hidden">
+        <div className="px-6 py-4 border-b-2 border-[#2C354D] flex items-center justify-between gap-4 bg-[#1B2133]">
           <div>
-            <p className="text-xs font-medium text-amber-400">
-              {isMatchOver ? 'Match Complete' : `Round ${state.round} Complete`}
+            <p className="text-xs font-bold text-[#FFB000]">
+              {isMatchOver ? 'MATCH COMPLETE' : `ROUND ${state.round} COMPLETE`}
             </p>
-            <h2 className="text-2xl font-bold text-slate-50 tracking-tight">
+            <h2 className="text-2xl font-bold text-[#F4F1DE]">
               {winner
                 ? isMatchOver
-                  ? `${winner.name} Wins the Match`
+                  ? `${winner.name} Wins`
                   : `${winner.name} Wins Round ${state.round}`
                 : 'Round Draw'}
             </h2>
           </div>
 
-          {!isMatchOver && (
+          {!isMatchOver ? (
             <div className="text-right">
               <p className="text-xs text-slate-400">Next round in</p>
-              <p className="text-xl font-bold font-mono-nums text-amber-400">
+              <p className="text-xl font-bold font-mono-nums text-[#FFB000]">
                 {Math.max(0, Math.ceil(state.phaseTimer))}s
               </p>
             </div>
-          )}
-          {isMatchOver && (
-            <div className="flex items-center gap-2 text-amber-400 font-semibold text-sm">
+          ) : (
+            <div className="flex items-center gap-2 text-[#FFB000] font-bold text-xs">
               <Trophy className="w-5 h-5" />
-              <span>First to {state.targetWins} Rounds</span>
+              <span>First to {state.targetWins}</span>
             </div>
           )}
         </div>
@@ -68,45 +67,45 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/10 text-xs text-slate-400">
-                  <th className="py-2.5 pr-3 font-medium">Fighter</th>
-                  <th className="py-2.5 px-3 font-medium text-center">Rounds</th>
-                  <th className="py-2.5 px-3 font-medium text-center">
+                <tr className="border-b-2 border-[#2C354D] text-xs text-slate-400">
+                  <th className="py-2 pr-3 font-bold">Fighter</th>
+                  <th className="py-2 px-3 font-bold text-center">Rounds</th>
+                  <th className="py-2 px-3 font-bold text-center">
                     <span className="inline-flex items-center gap-1">
                       <Swords className="w-3.5 h-3.5" />
                       Kills
                     </span>
                   </th>
-                  <th className="py-2.5 px-3 font-medium text-center">
+                  <th className="py-2 px-3 font-bold text-center">
                     <span className="inline-flex items-center gap-1">
                       <Skull className="w-3.5 h-3.5" />
                       Deaths
                     </span>
                   </th>
-                  <th className="py-2.5 px-3 font-medium text-right">Damage</th>
-                  <th className="py-2.5 pl-3 font-medium">Carry-Over Runes</th>
+                  <th className="py-2 px-3 font-bold text-right">Dmg</th>
+                  <th className="py-2 pl-3 font-bold">Runes</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5 text-sm">
+              <tbody className="divide-y divide-[#1E2638] text-xs">
                 {sortedPlayers.map((p) => {
                   const isMe = p.id === localPlayerId;
                   const char = CHARACTER_STATS[p.character];
                   return (
                     <tr
                       key={p.id}
-                      className={isMe ? 'bg-amber-500/8' : 'hover:bg-white/[0.02]'}
+                      className={isMe ? 'bg-[#FFB000]/10' : 'hover:bg-white/[0.02]'}
                     >
                       <td className="py-3 pr-3">
                         <div className="flex items-center gap-2.5">
                           <span
-                            className="w-2.5 h-2.5 rounded-sm shrink-0"
+                            className="w-3 h-3 border border-black shrink-0"
                             style={{ backgroundColor: p.accentColor }}
                           />
                           <div>
-                            <div className="font-semibold text-slate-100">
+                            <div className="font-bold text-[#F4F1DE]">
                               {p.name} {isMe ? '(You)' : ''}
                             </div>
-                            <div className="text-xs text-slate-400">
+                            <div className="text-[11px] text-slate-400">
                               {char.name} {p.isBot ? '· Bot' : ''}
                             </div>
                           </div>
@@ -118,29 +117,29 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
                           {Array.from({ length: state.targetWins }).map((_, idx) => (
                             <span
                               key={idx}
-                              className={`w-2.5 h-2.5 rounded-xs border ${
+                              className={`w-2.5 h-2.5 border ${
                                 idx < p.roundWins
-                                  ? 'bg-amber-400 border-amber-300'
-                                  : 'bg-slate-800 border-slate-600'
+                                  ? 'bg-[#FFB000] border-[#FFE8A3]'
+                                  : 'bg-[#0B0D14] border-[#2C354D]'
                               }`}
                             />
                           ))}
-                          <span className="ml-1.5 font-mono-nums text-xs text-slate-300">
+                          <span className="ml-1.5 font-mono-nums text-slate-300">
                             {p.roundWins}/{state.targetWins}
                           </span>
                         </div>
                       </td>
 
-                      <td className="py-3 px-3 text-center font-mono-nums font-semibold text-emerald-400">
+                      <td className="py-3 px-3 text-center font-mono-nums font-bold text-[#00E676]">
                         {p.kills}
                         {!isMatchOver && p.roundKills > 0 ? (
-                          <span className="text-xs text-emerald-300/75 ml-1">
+                          <span className="text-[11px] text-emerald-300/75 ml-1">
                             (+{p.roundKills})
                           </span>
                         ) : null}
                       </td>
 
-                      <td className="py-3 px-3 text-center font-mono-nums font-semibold text-rose-400">
+                      <td className="py-3 px-3 text-center font-mono-nums font-bold text-[#FF3D5A]">
                         {p.deaths}
                       </td>
 
@@ -150,14 +149,14 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
 
                       <td className="py-3 pl-3">
                         {p.runes.length === 0 ? (
-                          <span className="text-xs text-slate-500">None yet</span>
+                          <span className="text-slate-500">None</span>
                         ) : (
-                          <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-slate-300">
+                          <div className="flex flex-wrap gap-x-2 gap-y-1">
                             {p.runes.map((rId, idx) => (
                               <span
                                 key={`${rId}_${idx}`}
                                 style={{ color: RUNES[rId].color }}
-                                className="font-medium"
+                                className="font-bold"
                               >
                                 {RUNES[rId].name}
                               </span>
@@ -172,16 +171,16 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
             </table>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-6 pt-4 border-t-2 border-[#2C354D] flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-400">
               {isMatchOver
-                ? 'Match stats have been recorded.'
-                : 'All collected Runes carry over into the next round.'}
+                ? 'Match stats recorded.'
+                : 'Unlocked Runes carry over to the next round.'}
             </p>
             <div className="flex items-center gap-3">
               <button
                 onClick={onExit}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="retro-btn inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-[#F4F1DE] bg-[#1B2133] hover:bg-[#232B42] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
                 Main Menu
@@ -190,7 +189,7 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
               {!isMatchOver && isHost && onNextRound && (
                 <button
                   onClick={onNextRound}
-                  className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="retro-btn inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-[#0B0D14] bg-[#FFB000] hover:bg-[#FFC947] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Next Round
                   <ArrowRight className="w-4 h-4" />
@@ -200,7 +199,7 @@ export const RoundScoreboardModal: React.FC<RoundScoreboardModalProps> = ({
               {isMatchOver && isHost && onRematch && (
                 <button
                   onClick={onRematch}
-                  className="inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="retro-btn inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-[#0B0D14] bg-[#FFB000] hover:bg-[#FFC947] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   Play Again

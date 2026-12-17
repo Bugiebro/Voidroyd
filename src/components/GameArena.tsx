@@ -9,7 +9,7 @@ import {
   Sparkles,
   Bomb,
   Zap,
-  HelpCircle,
+  Settings,
   CheckCircle2,
   Circle,
 } from 'lucide-react';
@@ -28,6 +28,8 @@ import { consumeStateEvents, createRenderFx, renderGameCanvas, stepRenderFx } fr
 import { countRune, RUNES } from '../game/runes.ts';
 import { soundEngine } from '../lib/audio.ts';
 import { RoundScoreboardModal } from './RoundScoreboardModal.tsx';
+import { RuneCaseSpinner } from './RuneCaseSpinner.tsx';
+import { SettingsPanel } from './SettingsPanel.tsx';
 
 interface GameArenaProps {
   mode: 'pve' | 'pvp' | 'tutorial';
@@ -37,6 +39,8 @@ interface GameArenaProps {
   botCount: number;
   initialRemoteState?: GameState | null;
   isHost: boolean;
+  crtScanlines: boolean;
+  onToggleCrt: () => void;
   onSendInput?: (input: PlayerInput) => void;
   onHostNextRound?: () => void;
   onHostRematch?: () => void;
@@ -59,6 +63,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
   botCount,
   initialRemoteState,
   isHost,
+  crtScanlines,
+  onToggleCrt,
   onSendInput,
   onHostNextRound,
   onHostRematch,
@@ -84,7 +90,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const [hudState, setHudState] = useState<GameState | null>(initialRemoteState ?? null);
   const [muted, setMuted] = useState(soundEngine.muted);
-  const [showHelp, setShowHelp] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
   const tutorialProgressRef = useRef({
     builtCount: 0,
@@ -118,12 +124,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
     const botClasses: CharacterId[] = ['knight', 'scout', 'merchant', 'cleric'].filter(
       (c) => c !== selectedCharacter
     ) as CharacterId[];
-    const botNames = ['Vanguard Bot', 'Windrunner Bot', 'Gilded Bot', 'Sunwarden Bot'];
+    const botNames = ['IronBot', 'ZephyrBot', 'GildedBot', 'DawnBot'];
 
     const seeds: PlayerSeed[] = [
       {
         id: localPlayerId,
-        name: playerName || 'Skyfighter',
+        name: playerName || 'VoidRunner',
         character: selectedCharacter,
         isBot: false,
       },
@@ -209,7 +215,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         e.preventDefault();
       }
       if (e.code === 'Escape') {
-        setShowHelp((prev) => !prev);
+        setShowSettings((prev) => !prev);
         return;
       }
 
@@ -252,7 +258,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     };
   }, []);
 
-  // Main 60fps loop (simulation in PvE + canvas rendering in both PvE & PvP)
+  // Main 60fps loop (simulation in PvE/Tutorial + canvas rendering in all modes)
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -320,7 +326,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 prog.spunRune = true;
                 changed = true;
               } else if (ev.type === 'heal' || ev.type === 'dash' || ev.type === 'pickup') {
-                if (frameInput.abilityPressed || ev.text === 'AEGIS BASH' || ev.text === 'GALE DASH' || ev.text === '+1 SHARD') {
+                if (
+                  frameInput.abilityPressed ||
+                  ev.text === 'AEGIS BASH' ||
+                  ev.text === 'GALE DASH' ||
+                  ev.text === '+1 SHARD'
+                ) {
                   prog.usedAbility = true;
                   changed = true;
                 }
@@ -378,7 +389,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
       }
 
-      const activeState = mode === 'pve' || mode === 'tutorial' ? localStateRef.current : remoteStateRef.current;
+      const activeState =
+        mode === 'pve' || mode === 'tutorial' ? localStateRef.current : remoteStateRef.current;
       if (activeState && activeState.phase === 'MATCH_OVER' && !matchReportedRef.current) {
         matchReportedRef.current = true;
         const me = activeState.players.find((p) => p.id === localPlayerId);
@@ -448,11 +460,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const state = hudState;
   const localPlayer = state?.players.find((p) => p.id === localPlayerId) ?? state?.players[0] ?? null;
-  const charMeta = localPlayer ? CHARACTER_STATS[localPlayer.character] : CHARACTER_STATS[selectedCharacter];
+  const charMeta = localPlayer
+    ? CHARACTER_STATS[localPlayer.character]
+    : CHARACTER_STATS[selectedCharacter];
 
-  const voidCountdown = state
-    ? Math.max(0, Math.ceil(state.voidStartTime - state.roundTime))
-    : 15;
+  const voidCountdown = state ? Math.max(0, Math.ceil(state.voidStartTime - state.roundTime)) : 15;
 
   const groupedRunes = localPlayer
     ? Array.from(new Set(localPlayer.runes)).map((id) => ({
@@ -462,8 +474,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
     : [];
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#0B1221] select-none">
-      {/* Main 60fps Low-Poly Canvas */}
+    <div className="relative w-screen h-screen overflow-hidden bg-[#0B0D14] select-none">
+      {/* Main 60fps Arena Canvas */}
       <canvas
         ref={canvasRef}
         onMouseMove={handleMouseMove}
@@ -472,32 +484,34 @@ export const GameArena: React.FC<GameArenaProps> = ({
         className="w-full h-full block cursor-crosshair"
       />
 
+      {crtScanlines && <div className="pointer-events-none fixed inset-0 z-40 crt-scanlines" />}
+
       {/* Top HUD Strip */}
       {state && (
         <div className="pointer-events-none absolute top-0 inset-x-0 z-20 p-3 flex items-start justify-between gap-4">
           {/* Match & Void Timer */}
-          <div className="pointer-events-auto flex items-center gap-4 bg-[#0B1221]/85 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2">
+          <div className="pointer-events-auto retro-panel px-4 py-2 flex items-center gap-4">
             <div>
               <div className="text-[11px] text-slate-400">
                 {mode === 'tutorial'
-                  ? 'Training Grounds · Safe Practice'
+                  ? 'VOIDROYD · Training Grounds'
                   : state.roomCode
                     ? `Room ${state.roomCode} · First to ${state.targetWins}`
-                    : `Solo Arena · First to ${state.targetWins}`}
+                    : `VOIDROYD · First to ${state.targetWins}`}
               </div>
-              <div className="text-sm font-bold text-slate-50 font-mono-nums">
-                {mode === 'tutorial' ? 'Interactive Tutorial' : `Round ${state.round}`}
+              <div className="text-sm font-bold text-[#F4F1DE] font-mono-nums">
+                {mode === 'tutorial' ? 'Interactive Training' : `Round ${state.round}`}
               </div>
             </div>
 
             {mode !== 'tutorial' && (
               <>
-                <div className="h-7 w-px bg-white/10" />
+                <div className="h-7 w-[2px] bg-[#2C354D]" />
                 <div>
                   <div className="text-[11px] text-slate-400">Abyssal Void</div>
                   <div
                     className={`text-sm font-bold font-mono-nums ${
-                      state.voidActive ? 'text-violet-400' : 'text-slate-200'
+                      state.voidActive ? 'text-[#FF3D5A]' : 'text-[#00E5FF]'
                     }`}
                   >
                     {state.voidActive ? 'RISING UP' : `Rises in ${voidCountdown}s`}
@@ -507,53 +521,53 @@ export const GameArena: React.FC<GameArenaProps> = ({
             )}
           </div>
 
-          {/* Center Fighter Round Wins (hidden in tutorial) */}
+          {/* Center Fighter Round Wins */}
           {mode !== 'tutorial' && (
-            <div className="hidden md:flex items-center gap-2 bg-[#0B1221]/85 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2">
+            <div className="hidden md:flex items-center gap-2 retro-panel px-3 py-1.5">
               {state.players.map((p) => (
                 <div
                   key={p.id}
-                  className={`flex items-center gap-2 px-2.5 py-1 rounded-lg ${
-                    p.id === localPlayerId ? 'bg-amber-500/15' : ''
+                  className={`flex items-center gap-2 px-2.5 py-1 border ${
+                    p.id === localPlayerId
+                      ? 'bg-[#FFB000]/15 border-[#FFB000]'
+                      : 'border-transparent'
                   }`}
                 >
                   <span
-                    className="w-2.5 h-2.5 rounded-xs shrink-0"
+                    className="w-2.5 h-2.5 shrink-0 border border-black"
                     style={{ backgroundColor: p.accentColor }}
                   />
-                  <span className="text-xs font-medium text-slate-200 max-w-[90px] truncate">
+                  <span className="text-xs font-bold text-[#F4F1DE] max-w-[90px] truncate">
                     {p.name}
                   </span>
-                  <span className="text-xs font-mono-nums font-bold text-amber-400">
+                  <span className="text-xs font-mono-nums font-bold text-[#FFB000]">
                     {p.roundWins}/{state.targetWins}
                   </span>
-                  {!p.alive && (
-                    <span className="text-[11px] font-semibold text-rose-400">KO</span>
-                  )}
+                  {!p.alive && <span className="text-[11px] font-bold text-[#FF3D5A]">KO</span>}
                 </div>
               ))}
             </div>
           )}
 
-          {/* Right Utility Controls */}
+          {/* Right Utility Buttons */}
           <div className="pointer-events-auto flex items-center gap-2">
             <button
-              onClick={() => setShowHelp((v) => !v)}
-              title="Controls"
-              className="p-2.5 bg-[#0B1221]/85 hover:bg-[#16233E] text-slate-200 border border-white/10 rounded-xl transition-colors cursor-pointer"
+              onClick={() => setShowSettings((v) => !v)}
+              title="Settings & Controls"
+              className="retro-btn p-2.5 bg-[#141824] hover:bg-[#1B2133] text-[#F4F1DE] cursor-pointer"
             >
-              <HelpCircle className="w-4 h-4" />
+              <Settings className="w-4 h-4 text-[#FFB000]" />
             </button>
             <button
               onClick={toggleMute}
               title={muted ? 'Unmute audio' : 'Mute audio'}
-              className="p-2.5 bg-[#0B1221]/85 hover:bg-[#16233E] text-slate-200 border border-white/10 rounded-xl transition-colors cursor-pointer"
+              className="retro-btn p-2.5 bg-[#141824] hover:bg-[#1B2133] text-[#F4F1DE] cursor-pointer"
             >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? <VolumeX className="w-4 h-4 text-[#FF3D5A]" /> : <Volume2 className="w-4 h-4" />}
             </button>
             <button
               onClick={onExit}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-[#0B1221]/85 hover:bg-rose-950/80 border border-white/10 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="retro-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#F4F1DE] bg-[#141824] hover:bg-[#FF3D5A] cursor-pointer whitespace-nowrap shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
               Leave
@@ -562,12 +576,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
         </div>
       )}
 
-      {/* Interactive Training Checklist & Class Switcher */}
+      {/* Interactive Training Checklist & Class Switcher (No Keybind Text Outside Settings) */}
       {mode === 'tutorial' && localPlayer && (
-        <div className="pointer-events-auto absolute top-20 right-3 z-20 w-80 max-w-[calc(100vw-24px)] bg-[#0B1221]/90 backdrop-blur-md border border-white/10 rounded-xl p-4 shadow-xl space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-50">Training Checklist</h3>
-            <span className="text-xs font-mono-nums text-cyan-300">
+        <div className="pointer-events-auto absolute top-20 right-3 z-20 w-80 max-w-[calc(100vw-24px)] retro-panel p-4 space-y-3">
+          <div className="flex items-center justify-between border-b-2 border-[#2C354D] pb-2">
+            <h3 className="text-sm font-bold text-[#F4F1DE]">TRAINING CHECKLIST</h3>
+            <span className="text-xs font-mono-nums font-bold text-[#00E5FF]">
               {[
                 tutChecklist.built,
                 tutChecklist.attacked,
@@ -582,51 +596,51 @@ export const GameArena: React.FC<GameArenaProps> = ({
           <div className="space-y-2 text-xs">
             <div className="flex items-start gap-2">
               {tutChecklist.built ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[#00E676] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               )}
               <span className={tutChecklist.built ? 'text-slate-400 line-through' : 'text-slate-200'}>
-                Place 3 blocks (Right-Click / K) to bridge toward the right island.
+                Place 3 blocks to bridge toward the right island.
               </span>
             </div>
 
             <div className="flex items-start gap-2">
               {tutChecklist.attacked ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[#00E676] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               )}
               <span className={tutChecklist.attacked ? 'text-slate-400 line-through' : 'text-slate-200'}>
-                Punch crystals/dummy (Left-Click / J) or throw a Bomb (Shift).
+                Attack crystals or the dummy, or throw a Bomb.
               </span>
             </div>
 
             <div className="flex items-start gap-2">
               {tutChecklist.spunRune ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[#00E676] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               )}
               <span className={tutChecklist.spunRune ? 'text-slate-400 line-through' : 'text-slate-200'}>
-                Press E near the glowing Rune Shrine (costs 2 Shards) to roll a Rune.
+                Activate the glowing Rune Shrine (2 Shards) to spin a Rune case.
               </span>
             </div>
 
             <div className="flex items-start gap-2">
               {tutChecklist.usedAbility ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[#00E676] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               )}
               <span className={tutChecklist.usedAbility ? 'text-slate-400 line-through' : 'text-slate-200'}>
-                Press Q to cast your Class Ability ({charMeta.abilityName}).
+                Cast your Class Ability ({charMeta.abilityName}).
               </span>
             </div>
 
             <div className="flex items-start gap-2">
               {tutChecklist.triedClassesCount >= 4 ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[#00E676] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               )}
@@ -640,10 +654,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           </div>
 
-          <div className="pt-2.5 border-t border-white/10">
-            <div className="text-[11px] font-medium text-slate-400 mb-1.5">
-              Switch Class Live
-            </div>
+          <div className="text-[11px] text-[#FFB000] bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
+            Need controls? Open Settings (top-right gear).
+          </div>
+
+          <div className="pt-2 border-t-2 border-[#2C354D]">
+            <div className="text-[11px] font-bold text-slate-400 mb-1.5">SWITCH CLASS LIVE</div>
             <div className="grid grid-cols-2 gap-1.5">
               {CHARACTER_ORDER.map((cid) => {
                 const active = localPlayer.character === cid;
@@ -661,10 +677,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                       }));
                       setHudState({ ...localStateRef.current });
                     }}
-                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border text-left transition-colors cursor-pointer ${
+                    className={`retro-btn px-2.5 py-1.5 text-xs font-bold text-left cursor-pointer ${
                       active
-                        ? 'bg-amber-400 text-slate-950 border-amber-300'
-                        : 'bg-[#162138] text-slate-200 border-white/10 hover:border-white/25'
+                        ? 'bg-[#FFB000] text-[#0B0D14]'
+                        : 'bg-[#1B2133] text-[#F4F1DE] hover:bg-[#232B42]'
                     }`}
                   >
                     {info.name}
@@ -673,7 +689,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               })}
             </div>
             <p className="mt-2 text-[11px] text-slate-300 leading-snug">
-              <span className="font-semibold text-amber-400">{charMeta.abilityName}:</span>{' '}
+              <span className="font-bold text-[#FFB000]">{charMeta.abilityName}:</span>{' '}
               {charMeta.abilityDesc}
             </p>
             <p className="mt-1 text-[11px] text-slate-400 leading-snug">{charMeta.passiveDesc}</p>
@@ -684,66 +700,49 @@ export const GameArena: React.FC<GameArenaProps> = ({
       {/* Round Start Countdown Banner */}
       {state?.phase === 'COUNTDOWN' && (
         <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
-          <div className="bg-[#0B1221]/90 border border-amber-400/40 rounded-2xl px-8 py-5 text-center shadow-2xl">
-            <p className="text-xs font-semibold text-amber-400">Round {state.round}</p>
-            <p className="text-4xl font-extrabold font-mono-nums text-slate-50 mt-1">
+          <div className="retro-panel px-10 py-6 text-center">
+            <p className="text-xs font-bold text-[#FFB000]">ROUND {state.round}</p>
+            <p className="font-display text-5xl font-bold font-mono-nums text-[#F4F1DE] mt-2">
               {Math.max(1, Math.ceil(state.phaseTimer))}
             </p>
           </div>
         </div>
       )}
 
-      {/* Active Rune Spin Reveal Toast */}
-      {localPlayer?.activeSpin && (
-        <div className="pointer-events-none fixed top-20 inset-x-0 z-20 flex justify-center px-4">
-          <div className="bg-[#0B1221]/92 border border-cyan-400/40 rounded-xl px-5 py-3 text-center shadow-xl">
-            <div className="text-xs text-cyan-300 font-medium">
-              Rune Unlocked · {RUNES[localPlayer.activeSpin.runeId].rarity}
-            </div>
-            <div
-              className="text-lg font-bold"
-              style={{ color: RUNES[localPlayer.activeSpin.runeId].color }}
-            >
-              {RUNES[localPlayer.activeSpin.runeId].name}
-            </div>
-            <div className="text-xs text-slate-300">
-              {RUNES[localPlayer.activeSpin.runeId].shortDesc}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* CS-Style Rune Case Unlock Spinner */}
+      {localPlayer?.activeSpin && <RuneCaseSpinner activeSpin={localPlayer.activeSpin} />}
 
       {/* Bottom Left Local Player HUD */}
       {localPlayer && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col gap-2 max-w-sm">
           {groupedRunes.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 bg-[#0B1221]/82 backdrop-blur-md border border-white/10 rounded-lg px-3 py-1.5 text-xs">
+            <div className="retro-panel flex flex-wrap gap-2 px-3 py-1.5 text-xs">
               {groupedRunes.map(({ def, count }) => (
-                <span key={def.id} style={{ color: def.color }} className="font-semibold">
+                <span key={def.id} style={{ color: def.color }} className="font-bold">
                   {def.name}
-                  {count > 1 ? ` ×${count}` : ''}
+                  {count > 1 ? ` x${count}` : ''}
                 </span>
               ))}
             </div>
           )}
 
-          <div className="bg-[#0B1221]/88 backdrop-blur-md border border-white/10 rounded-xl p-3.5 shadow-xl">
+          <div className="retro-panel p-3.5">
             <div className="flex items-center justify-between gap-4 mb-2">
               <div className="flex items-center gap-2">
                 <span
-                  className="w-3 h-3 rounded-xs"
+                  className="w-3 h-3 border border-black shrink-0"
                   style={{ backgroundColor: localPlayer.accentColor }}
                 />
-                <span className="text-sm font-bold text-slate-100">{localPlayer.name}</span>
+                <span className="text-sm font-bold text-[#F4F1DE]">{localPlayer.name}</span>
                 <span className="text-xs text-slate-400">· {charMeta.name}</span>
               </div>
               <div className="flex items-center gap-2 text-xs font-mono-nums">
-                <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                <span className="inline-flex items-center gap-1 text-[#00E676] font-bold">
                   <Heart className="w-3.5 h-3.5" />
                   {localPlayer.hp}/{localPlayer.maxHp}
                 </span>
                 {localPlayer.armor > 0 && (
-                  <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                  <span className="inline-flex items-center gap-1 text-[#00E5FF] font-bold">
                     <Shield className="w-3.5 h-3.5" />
                     {localPlayer.armor}
                   </span>
@@ -751,49 +750,49 @@ export const GameArena: React.FC<GameArenaProps> = ({
               </div>
             </div>
 
-            {/* HP Progress Bar */}
-            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-3">
+            {/* Stepped HP Bar */}
+            <div className="w-full h-2.5 bg-[#0B0D14] border border-[#2C354D] overflow-hidden mb-3">
               <div
                 className="h-full transition-all duration-150"
                 style={{
                   width: `${Math.max(0, Math.min(100, (localPlayer.hp / localPlayer.maxHp) * 100))}%`,
                   backgroundColor:
                     localPlayer.hp / localPlayer.maxHp > 0.45
-                      ? '#10B981'
+                      ? '#00E676'
                       : localPlayer.hp / localPlayer.maxHp > 0.22
-                        ? '#F59E0B'
-                        : '#EF4444',
+                        ? '#FFB000'
+                        : '#FF3D5A',
                 }}
               />
             </div>
 
             {/* Resources & Cooldowns */}
             <div className="grid grid-cols-4 gap-2 text-xs">
-              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5">
+              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
                 <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Box className="w-3 h-3 text-amber-400" /> Blocks
+                  <Box className="w-3 h-3 text-[#FFB000]" /> Blocks
                 </div>
-                <div className="font-mono-nums font-bold text-slate-100">{localPlayer.blocks}</div>
+                <div className="font-mono-nums font-bold text-[#F4F1DE]">{localPlayer.blocks}</div>
               </div>
-              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5">
+              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
                 <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-cyan-400" /> Shards
+                  <Sparkles className="w-3 h-3 text-[#00E5FF]" /> Shards
                 </div>
-                <div className="font-mono-nums font-bold text-cyan-300">{localPlayer.shards}</div>
+                <div className="font-mono-nums font-bold text-[#00E5FF]">{localPlayer.shards}</div>
               </div>
-              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5">
+              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
                 <div className="text-[10px] text-slate-400 flex items-center gap-1">
                   <Bomb className="w-3 h-3 text-orange-400" /> Bomb
                 </div>
-                <div className="font-mono-nums font-bold text-slate-100">
+                <div className="font-mono-nums font-bold text-[#F4F1DE]">
                   {localPlayer.bombCd <= 0 ? 'Ready' : `${localPlayer.bombCd.toFixed(1)}s`}
                 </div>
               </div>
-              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5">
+              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
                 <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Zap className="w-3 h-3 text-amber-300" /> {charMeta.abilityName.split(' ')[0]}
+                  <Zap className="w-3 h-3 text-[#FFB000]" /> {charMeta.abilityName.split(' ')[0]}
                 </div>
-                <div className="font-mono-nums font-bold text-slate-100">
+                <div className="font-mono-nums font-bold text-[#F4F1DE]">
                   {localPlayer.abilityCd <= 0 ? 'Ready' : `${localPlayer.abilityCd.toFixed(1)}s`}
                 </div>
               </div>
@@ -802,77 +801,17 @@ export const GameArena: React.FC<GameArenaProps> = ({
         </div>
       )}
 
-      {/* Bottom Right Controls Strip */}
-      <div className="pointer-events-none hidden lg:flex items-center gap-3 absolute bottom-3 right-3 z-20 bg-[#0B1221]/80 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2 text-xs text-slate-300">
-        <span>A / D Move</span>
-        <span className="text-slate-600">·</span>
-        <span>Space Jump ({localPlayer?.jumpsLeft ?? 0} left)</span>
-        <span className="text-slate-600">·</span>
-        <span>Click / J Punch</span>
-        <span className="text-slate-600">·</span>
-        <span>Right-Click / K Build</span>
-        <span className="text-slate-600">·</span>
-        <span>Shift Bomb</span>
-        <span className="text-slate-600">·</span>
-        <span>Q Ability</span>
-        <span className="text-slate-600">·</span>
-        <span>E Spin Rune</span>
-      </div>
-
-      {/* Help / Pause Overlay */}
-      {showHelp && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060B16]/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-[#111B30] border border-white/10 rounded-xl p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-slate-50 mb-3">Controls & Arena Guide</h3>
-            <div className="space-y-2 text-sm text-slate-300">
-              <div className="flex justify-between">
-                <span className="text-slate-400">Move</span>
-                <span className="font-mono-nums">A / D or Arrow Keys</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Jump / Air Jump</span>
-                <span className="font-mono-nums">W / Space / Up</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Punch (1 Dmg + Knockback)</span>
-                <span className="font-mono-nums">Left Click or J</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Place Destructible Block</span>
-                <span className="font-mono-nums">Right Click or K</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Throw Bomb</span>
-                <span className="font-mono-nums">Shift or G</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Class Ability ({charMeta.abilityName})</span>
-                <span className="font-mono-nums">Q or L</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Spin Rune Shrine (2 Shards)</span>
-                <span className="font-mono-nums">E or F</span>
-              </div>
-            </div>
-            <p className="mt-4 text-xs text-slate-400 leading-relaxed">
-              Break cyan crystal blocks on outer islands to gather Rune Shards and building blocks.
-              After 15 seconds, the Void rises from below—keep climbing to newly generated sky islands.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button
-                onClick={onExit}
-                className="px-4 py-2 text-sm font-medium text-rose-300 bg-rose-950/50 hover:bg-rose-950 rounded-lg cursor-pointer"
-              >
-                Leave Match
-              </button>
-              <button
-                onClick={() => setShowHelp(false)}
-                className="px-4 py-2 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
-              >
-                Resume
-              </button>
-            </div>
-          </div>
+      {/* In-Game Settings & Controls Modal (Controls live ONLY in Settings) */}
+      {showSettings && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#05060A]/80 p-4">
+          <SettingsPanel
+            muted={muted}
+            crtScanlines={crtScanlines}
+            onToggleMute={toggleMute}
+            onToggleCrt={onToggleCrt}
+            onClose={() => setShowSettings(false)}
+            onLeaveMatch={onExit}
+          />
         </div>
       )}
 

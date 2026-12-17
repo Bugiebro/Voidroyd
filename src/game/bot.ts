@@ -1,5 +1,5 @@
 import type { GameState, PlayerInput, PlayerState } from './types.ts';
-import { RUNE_SPIN_COST, TILE_SIZE } from './constants.ts';
+import { ARENA_HALF_WIDTH, RUNE_SPIN_COST, TILE_SIZE } from './constants.ts';
 import { blockKey } from './mapGen.ts';
 
 export interface BotMemory {
@@ -9,6 +9,8 @@ export interface BotMemory {
   wanderDir: 1 | -1;
   stuckTimer: number;
   lastX: number;
+  escapeDir?: -1 | 0 | 1;
+  escapeTimer?: number;
 }
 
 export function createEmptyInput(): PlayerInput {
@@ -39,6 +41,62 @@ function hasSolidTileBelow(state: GameState, x: number, y: number): boolean {
   );
 }
 
+function hasCeilingAbove(state: GameState, x: number, y: number, tilesUp = 4): boolean {
+  const gxLeft = Math.floor((x - 11) / TILE_SIZE);
+  const gxRight = Math.floor((x + 11) / TILE_SIZE);
+  const baseGy = Math.floor((y - 20) / TILE_SIZE);
+
+  for (let dy = 0; dy <= tilesUp; dy++) {
+    for (let gx = gxLeft; gx <= gxRight; gx++) {
+      if (state.blocks[blockKey(gx, baseGy - dy)]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasWallAhead(state: GameState, x: number, y: number, dir: 1 | -1): boolean {
+  const gx = Math.floor((x + dir * 20) / TILE_SIZE);
+  const gyHead = Math.floor((y - 12) / TILE_SIZE);
+  const gyFeet = Math.floor((y + 10) / TILE_SIZE);
+  return Boolean(state.blocks[blockKey(gx, gyHead)] || state.blocks[blockKey(gx, gyFeet)]);
+}
+
+function findCeilingEscapeDir(state: GameState, bot: PlayerState): -1 | 1 {
+  const startGx = Math.floor(bot.x / TILE_SIZE);
+  const baseGy = Math.floor((bot.y - 20) / TILE_SIZE);
+
+  let leftDist = 999;
+  let rightDist = 999;
+
+  for (let offset = 1; offset <= 10; offset++) {
+    const gxL = startGx - offset;
+    const gxR = startGx + offset;
+    let blockedL = false;
+    let blockedR = false;
+
+    for (let dy = 0; dy <= 4; dy++) {
+      if (state.blocks[blockKey(gxL, baseGy - dy)]) blockedL = true;
+      if (state.blocks[blockKey(gxR, baseGy - dy)]) blockedR = true;
+    }
+
+    if (!blockedL && leftDist === 999 && Math.abs(gxL * TILE_SIZE) < ARENA_HALF_WIDTH - 48) {
+      leftDist = offset;
+    }
+    if (!blockedR && rightDist === 999 && Math.abs(gxR * TILE_SIZE) < ARENA_HALF_WIDTH - 48) {
+      rightDist = offset;
+    }
+  }
+
+  if (leftDist === 999 && rightDist === 999) {
+    return bot.x > 0 ? -1 : 1;
+  }
+  if (leftDist < rightDist) return -1;
+  if (rightDist < leftDist) return 1;
+  return bot.x > 0 ? -1 : 1;
+}
+
 export function computeBotInput(
   state: GameState,
   bot: PlayerState,
@@ -49,7 +107,9 @@ export function computeBotInput(
   if (!bot.alive || state.phase !== 'FIGHTING') return input;
 
   mem.decisionTimer -= dt;
-  if (Math.abs(bot.x - mem.lastX) < 12 * dt) {
+  mem.escapeTimer = Math.max(0, (mem.escapeTimer ?? 0) - dt);
+
+  if (Math.abs(bot.x - mem.lastX) < 14 * dt) {
     mem.stuckTimer += dt;
   } else {
     mem.stuckTimer = 0;
@@ -68,12 +128,12 @@ export function computeBotInput(
     }
   }
 
-  // Find nearest usable Rune Shrine
+  // Find nearest usable Rune Shrine inside playable ceiling
   let nearestShrine: { x: number; y: number; dist: number } | null = null;
   if (bot.shards >= RUNE_SPIN_COST) {
     for (const shrine of state.shrines) {
       if (shrine.cooldown > 0 || shrine.spinsUsed >= shrine.maxSpins) continue;
-      if (shrine.y > state.voidY - 70) continue;
+      if (shrine.y > state.voidY - 70 || shrine.y < state.ceilingY + 48) continue;
       const d = Math.hypot(shrine.x - bot.x, shrine.y - bot.y);
       if (!nearestShrine || d < nearestShrine.dist) {
         nearestShrine = { x: shrine.x, y: shrine.y, dist: d };
@@ -81,7 +141,7 @@ export function computeBotInput(
     }
   }
 
-  // Find nearest drop (shard or heart or block)
+  // Find nearest drop
   let nearestDrop: { x: number; y: number; dist: number } | null = null;
   for (const drop of state.drops) {
     if (drop.y > state.voidY - 50) continue;
@@ -91,18 +151,19 @@ export function computeBotInput(
     }
   }
 
-  // Determine urgency to climb above rising void
-  const voidDanger = state.voidActive && bot.y > state.voidY - 190;
-  const criticalVoid = bot.y > state.voidY - 105;
+  const voidDanger = state.voidActive && bot.y > state.voidY - 210;
+  const criticalVoid = bot.y > state.voidY - 115;
 
-  // Choose target destination
   if (voidDanger) {
-    // Look for an island/shrine higher up
     let higherSpot: { x: number; y: number } | null = null;
     let bestScore = Infinity;
     for (const shrine of state.shrines) {
-      if (shrine.y < bot.y - 40 && shrine.y < state.voidY - 120) {
-        const score = Math.abs(shrine.x - bot.x) + (bot.y - shrine.y) * 0.5;
+      if (
+        shrine.y < bot.y - 36 &&
+        shrine.y < state.voidY - 110 &&
+        shrine.y > state.ceilingY + 48
+      ) {
+        const score = Math.abs(shrine.x - bot.x) + (bot.y - shrine.y) * 0.55;
         if (score < bestScore) {
           bestScore = score;
           higherSpot = { x: shrine.x, y: shrine.y };
@@ -114,7 +175,7 @@ export function computeBotInput(
       mem.targetY = higherSpot.y;
     } else {
       mem.targetX = bot.x > 0 ? -120 : 120;
-      mem.targetY = bot.y - 180;
+      mem.targetY = Math.max(state.ceilingY + 80, bot.y - 180);
     }
   } else if (nearestShrine && nearestShrine.dist < 420) {
     mem.targetX = nearestShrine.x;
@@ -137,59 +198,94 @@ export function computeBotInput(
     mem.targetY = bot.y;
   }
 
-  // Horizontal steering
-  const dx = mem.targetX - bot.x;
-  if (dx > 18) input.right = true;
-  else if (dx < -18) input.left = true;
+  // Detect if trapped underneath an overhanging island while trying to climb
+  const ceilingBlocked = hasCeilingAbove(state, bot.x, bot.y, 4);
+  const wantsClimb = mem.targetY < bot.y - 42;
 
-  // Check if edge/gap ahead requires jump or block placement
+  if (ceilingBlocked && (wantsClimb || mem.stuckTimer > 0.35)) {
+    if ((mem.escapeTimer ?? 0) <= 0 || !mem.escapeDir) {
+      mem.escapeDir = findCeilingEscapeDir(state, bot);
+      mem.escapeTimer = 0.85;
+    }
+  }
+
+  // Horizontal steering (prioritize escaping under-island overhang first!)
+  if ((mem.escapeTimer ?? 0) > 0 && mem.escapeDir && ceilingBlocked) {
+    input.left = mem.escapeDir === -1;
+    input.right = mem.escapeDir === 1;
+  } else {
+    if (!ceilingBlocked) {
+      mem.escapeTimer = 0;
+      mem.escapeDir = 0;
+    }
+    const dx = mem.targetX - bot.x;
+    if (dx > 18) input.right = true;
+    else if (dx < -18) input.left = true;
+  }
+
   const dir = input.right ? 1 : input.left ? -1 : bot.facing;
-  const groundAhead = hasSolidTileBelow(state, bot.x + dir * 28, bot.y + 12);
+  const groundAhead = hasSolidTileBelow(state, bot.x + dir * 30, bot.y + 12);
   const groundUnder = hasSolidTileBelow(state, bot.x, bot.y + 12);
+  const wallAhead = hasWallAhead(state, bot.x, bot.y, dir);
+  const nearCeiling = bot.y <= state.ceilingY + 64;
+
+  // Tunnel through horizontal wall blocks if stuck or boxed in
+  if (wallAhead && bot.punchCd <= 0 && (ceilingBlocked || mem.stuckTimer > 0.25)) {
+    input.punchPressed = true;
+    input.aimX = bot.x + dir * 28;
+    input.aimY = bot.y;
+    input.hasAim = true;
+  }
 
   if (!groundUnder && bot.vy > 40) {
-    // Falling into open air! Place a safety block below or jump
-    if (bot.blocks > 0 && (criticalVoid || Math.random() < 0.25)) {
+    // Falling into open air: bridge or jump out
+    if (bot.blocks > 0 && (criticalVoid || ceilingBlocked || Math.random() < 0.3)) {
       input.buildPressed = true;
       input.aimX = bot.x;
       input.aimY = bot.y + 34;
       input.hasAim = true;
     }
-    if (bot.jumpsLeft > 0 && (bot.vy > 140 || criticalVoid)) {
+    if (!ceilingBlocked && !nearCeiling && bot.jumpsLeft > 0 && (bot.vy > 130 || criticalVoid)) {
       input.jumpPressed = true;
     }
   } else if (!groundAhead && (input.left || input.right)) {
-    // At ledge moving toward target across a gap: bridge with block or jump!
-    if (bot.blocks > 2 && Math.abs(mem.targetY - bot.y) < 90 && Math.random() < 0.35) {
+    // Bridging horizontally out from under an island or across gaps
+    if (bot.blocks > 1 && (ceilingBlocked || (Math.abs(mem.targetY - bot.y) < 95 && Math.random() < 0.45))) {
       input.buildPressed = true;
       input.aimX = bot.x + dir * 32;
       input.aimY = bot.y + 24;
       input.hasAim = true;
-    } else if (bot.onGround || (bot.jumpsLeft > 0 && bot.vy > 20)) {
+    } else if (!ceilingBlocked && !nearCeiling && (bot.onGround || (bot.jumpsLeft > 0 && bot.vy > 20))) {
       input.jumpPressed = true;
     }
   }
 
-  // Climb if target is higher up
-  if (mem.targetY < bot.y - 52) {
+  // Climb only when overhead is clear and below shared ceiling
+  if (wantsClimb && !ceilingBlocked && !nearCeiling) {
     if (bot.onGround) {
       input.jumpPressed = true;
     } else if (bot.jumpsLeft > 0 && bot.vy > 20) {
       input.jumpPressed = true;
-    } else if (bot.blocks > 1 && bot.vy > 50 && Math.random() < 0.22) {
-      // Pillar upward!
+    } else if (bot.blocks > 1 && bot.vy > 50 && Math.random() < 0.25) {
       input.buildPressed = true;
       input.aimX = bot.x;
       input.aimY = bot.y + 32;
       input.hasAim = true;
     }
+  } else if (wallAhead && !ceilingBlocked && !nearCeiling && bot.onGround) {
+    input.jumpPressed = true;
   }
 
-  // Escape stuck wall
-  if (mem.stuckTimer > 0.55) {
-    input.jumpPressed = true;
+  // Recovery if truly stalled
+  if (mem.stuckTimer > 0.7) {
+    if (!ceilingBlocked && !nearCeiling) {
+      input.jumpPressed = true;
+    } else {
+      mem.escapeDir = findCeilingEscapeDir(state, bot);
+      mem.escapeTimer = 0.9;
+    }
     input.punchPressed = true;
-    input.aimX = bot.x + dir * 36;
+    input.aimX = bot.x + dir * 32;
     input.aimY = bot.y;
     input.hasAim = true;
     mem.stuckTimer = 0;
@@ -197,7 +293,6 @@ export function computeBotInput(
 
   // Combat actions against nearby enemy
   if (nearestEnemy) {
-    const edx = nearestEnemy.x - bot.x;
     const edy = nearestEnemy.y - bot.y;
     if (nearestEnemyDist < 68 && bot.punchCd <= 0) {
       input.punchPressed = true;
@@ -216,7 +311,6 @@ export function computeBotInput(
       input.hasAim = true;
     }
 
-    // Class abilities
     if (bot.abilityCd <= 0) {
       if (bot.character === 'cleric' && bot.hp <= bot.maxHp - 3) {
         input.abilityPressed = true;
@@ -227,7 +321,11 @@ export function computeBotInput(
         input.hasAim = true;
       } else if (bot.character === 'merchant' && bot.blocks >= 8 && bot.shards < RUNE_SPIN_COST) {
         input.abilityPressed = true;
-      } else if (bot.character === 'scout' && (criticalVoid || (nearestEnemyDist < 170 && Math.random() < 0.04))) {
+      } else if (
+        bot.character === 'scout' &&
+        !ceilingBlocked &&
+        (criticalVoid || (nearestEnemyDist < 170 && Math.random() < 0.04))
+      ) {
         input.abilityPressed = true;
         input.aimX = criticalVoid ? bot.x : nearestEnemy.x;
         input.aimY = criticalVoid ? bot.y - 120 : nearestEnemy.y;
@@ -235,7 +333,6 @@ export function computeBotInput(
       }
     }
 
-    // Punch adjacent crystal blocks to harvest shards
     if (!input.punchPressed && bot.punchCd <= 0 && bot.shards < RUNE_SPIN_COST) {
       const checkGx = Math.floor((bot.x + dir * 32) / TILE_SIZE);
       const checkGy = Math.floor(bot.y / TILE_SIZE);
@@ -247,7 +344,6 @@ export function computeBotInput(
         input.hasAim = true;
       }
     }
-    void edx;
   }
 
   return input;

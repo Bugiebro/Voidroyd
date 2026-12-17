@@ -131,6 +131,7 @@ export interface PlayerInput {
 export interface ActiveRuneSpin {
   runeId: RuneId;
   timer: number;
+  seq?: number;
 }
 
 export interface PlayerState {
@@ -193,6 +194,7 @@ export interface GameState {
   roundTime: number;
   voidActive: boolean;
   voidY: number;
+  ceilingY: number;
   voidStartTime: number;
   highestIslandY: number;
   players: PlayerState[];

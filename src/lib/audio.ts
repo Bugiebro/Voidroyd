@@ -55,6 +55,12 @@ class SoundEngine {
     }
   }
 
+  public playCaseTick(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.tone(ctx, 'square', 680, 520, ctx.currentTime, 0.025, 0.045);
+  }
+
   private tone(
     ctx: AudioContext,
     type: OscillatorType,

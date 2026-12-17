@@ -21,13 +21,13 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0B1221] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#111B30] border border-white/10 rounded-xl p-6">
-            <h1 className="text-xl font-bold text-slate-50 mb-2">Something went wrong</h1>
-            <p className="text-sm text-slate-400 mb-4">{this.state.message}</p>
+        <div className="min-h-screen bg-[#0B0D14] text-[#F4F1DE] flex items-center justify-center p-6">
+          <div className="retro-panel max-w-md w-full p-6">
+            <h1 className="text-xl font-bold text-[#FFB000] mb-2">VOIDROYD ERROR</h1>
+            <p className="text-sm text-slate-300 mb-4">{this.state.message}</p>
             <button
               onClick={() => window.location.reload()}
-              className="px-4 py-2 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+              className="retro-btn px-4 py-2 text-xs font-bold text-[#0B0D14] bg-[#FFB000] hover:bg-[#FFC947] cursor-pointer"
             >
               Reload Game
             </button>

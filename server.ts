@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { CharacterId, GameState, PlayerInput } from './src/game/types.ts';
@@ -11,6 +12,108 @@ import { computeBotInput, createEmptyInput, type BotMemory } from './src/game/bo
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const DATA_DIR = path.resolve(__dirname, 'data');
+const DB_FILE = path.resolve(DATA_DIR, 'voidroyd-db.json');
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface StoredUser {
+  username: string;
+  usernameLower: string;
+  salt: string;
+  passwordHash: string;
+  createdAt: number;
+}
+
+interface StoredLeaderboardEntry {
+  username: string;
+  favoriteClass: CharacterId;
+  matchesWon: number;
+  matchesPlayed: number;
+  roundsWon: number;
+  kills: number;
+  deaths: number;
+  updatedAt: number;
+}
+
+interface VoidroydDb {
+  users: Record<string, StoredUser>;
+  leaderboard: Record<string, StoredLeaderboardEntry>;
+}
+
+function loadDb(): VoidroydDb {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DB_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<VoidroydDb>;
+      return {
+        users: parsed.users ?? {},
+        leaderboard: parsed.leaderboard ?? {},
+      };
+    }
+  } catch {
+    // fallback to clean db
+  }
+  return { users: {}, leaderboard: {} };
+}
+
+const db: VoidroydDb = loadDb();
+
+function saveDb(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist voidroyd-db.json:', err);
+  }
+}
+
+function hashPassword(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function verifyPassword(password: string, salt: string, expectedHex: string): boolean {
+  const actual = Buffer.from(hashPassword(password, salt), 'hex');
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function signToken(usernameLower: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({ u: usernameLower, exp: Date.now() + 1000 * 60 * 60 * 24 * 7 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(authHeader: unknown): StoredUser | null {
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      u?: string;
+      exp?: number;
+    };
+    if (!parsed.u || !parsed.exp || parsed.exp < Date.now()) return null;
+    return db.users[parsed.u] ?? null;
+  } catch {
+    return null;
+  }
+}
 
 interface LobbyMember {
   id: string;
@@ -52,9 +155,9 @@ function genRoomCode(): string {
 }
 
 function sanitizeName(raw: unknown): string {
-  if (typeof raw !== 'string') return 'Skyfighter';
+  if (typeof raw !== 'string') return 'VoidRunner';
   const trimmed = raw.trim().slice(0, 18);
-  return trimmed.length > 0 ? trimmed : 'Skyfighter';
+  return trimmed.length > 0 ? trimmed : 'VoidRunner';
 }
 
 function sanitizeChar(raw: unknown): CharacterId {
@@ -217,6 +320,7 @@ function startRoomMatch(room: Room): void {
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.use(express.json({ limit: '64kb' }));
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
@@ -414,8 +518,110 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/auth/register', (req, res) => {
+    const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawPass = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!/^[a-zA-Z0-9_]{3,18}$/.test(rawUser)) {
+      res.status(400).json({
+        error: 'Username must be 3 to 18 letters, numbers, or underscores.',
+      });
+      return;
+    }
+    if (rawPass.length < 4 || rawPass.length > 64) {
+      res.status(400).json({
+        error: 'Password must be between 4 and 64 characters.',
+      });
+      return;
+    }
+
+    const key = rawUser.toLowerCase();
+    if (db.users[key]) {
+      res.status(409).json({ error: 'That username is already registered.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(rawPass, salt);
+    db.users[key] = {
+      username: rawUser,
+      usernameLower: key,
+      salt,
+      passwordHash,
+      createdAt: Date.now(),
+    };
+    saveDb();
+
+    const token = signToken(key);
+    res.json({ token, user: { username: rawUser } });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawPass = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    const key = rawUser.toLowerCase();
+    const user = db.users[key];
+    if (!user || !verifyPassword(rawPass, user.salt, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    const token = signToken(key);
+    res.json({ token, user: { username: user.username } });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = verifyToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({ error: 'Not authenticated.' });
+      return;
+    }
+    res.json({ user: { username: user.username } });
+  });
+
+  app.get('/api/leaderboard', (_req, res) => {
+    const entries = Object.values(db.leaderboard)
+      .sort((a, b) => {
+        if (b.matchesWon !== a.matchesWon) return b.matchesWon - a.matchesWon;
+        if (b.roundsWon !== a.roundsWon) return b.roundsWon - a.roundsWon;
+        return b.kills - a.kills;
+      })
+      .slice(0, 30);
+    res.json({ entries });
+  });
+
+  app.post('/api/leaderboard/record', (req, res) => {
+    const user = verifyToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in with your username and password to submit stats.' });
+      return;
+    }
+
+    const favoriteClass = sanitizeChar(req.body?.favoriteClass);
+    const wonMatch = Boolean(req.body?.wonMatch);
+    const roundsWon = Math.max(0, Math.min(20, Math.floor(Number(req.body?.roundsWon) || 0)));
+    const kills = Math.max(0, Math.min(200, Math.floor(Number(req.body?.kills) || 0)));
+    const deaths = Math.max(0, Math.min(200, Math.floor(Number(req.body?.deaths) || 0)));
+
+    const prev = db.leaderboard[user.usernameLower];
+    db.leaderboard[user.usernameLower] = {
+      username: user.username,
+      favoriteClass,
+      matchesWon: (prev?.matchesWon ?? 0) + (wonMatch ? 1 : 0),
+      matchesPlayed: (prev?.matchesPlayed ?? 0) + 1,
+      roundsWon: (prev?.roundsWon ?? 0) + roundsWon,
+      kills: (prev?.kills ?? 0) + kills,
+      deaths: (prev?.deaths ?? 0) + deaths,
+      updatedAt: Date.now(),
+    };
+    saveDb();
+
+    res.json({ entry: db.leaderboard[user.usernameLower] });
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, activeRooms: rooms.size, classes: Object.keys(CHARACTER_STATS) });
+    res.json({ ok: true, game: 'Voidroyd', activeRooms: rooms.size, classes: Object.keys(CHARACTER_STATS) });
   });
 
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist', 'index.html'));
@@ -437,7 +643,7 @@ async function startServer(): Promise<void> {
 
   const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Skyforge Brawl server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Voidroyd server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

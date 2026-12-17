@@ -569,7 +569,7 @@ export function renderGameCanvas(
 ): void {
   const localPlayer = state.players.find((p) => p.id === localPlayerId) ?? state.players[0];
 
-  // Smooth camera tracking
+  // Smooth camera tracking clamped to shared vertical arena band
   if (localPlayer) {
     let targetX = localPlayer.x;
     let targetY = localPlayer.y - 30;
@@ -580,8 +580,13 @@ export function renderGameCanvas(
         targetY = alive.y - 30;
       }
     }
-    fx.camX += (targetX - fx.camX) * 0.12;
-    fx.camY += (targetY - fx.camY) * 0.12;
+    const minCamY = state.ceilingY + Math.min(height * 0.36, 220);
+    const maxCamY = state.voidY - Math.min(height * 0.22, 130);
+    if (minCamY < maxCamY) {
+      targetY = Math.max(minCamY, Math.min(maxCamY, targetY));
+    }
+    fx.camX += (targetX - fx.camX) * 0.14;
+    fx.camY += (targetY - fx.camY) * 0.14;
   }
 
   const shakeX = fx.shake > 0.2 ? (Math.random() - 0.5) * fx.shake * 2 : 0;
@@ -676,18 +681,21 @@ export function renderGameCanvas(
     if (localPlayer && localPlayer.alive && !depleted) {
       const dist = Math.hypot(shrine.x - localPlayer.x, shrine.y - 16 - localPlayer.y);
       if (dist <= 78) {
-        ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 11px "IBM Plex Mono", monospace';
         ctx.textAlign = 'center';
         const hasEnough = localPlayer.shards >= RUNE_SPIN_COST && ready;
         const label = !ready
           ? `Recharging ${shrine.cooldown.toFixed(1)}s`
           : hasEnough
-            ? `E · Spin Rune (${RUNE_SPIN_COST} Shards)`
+            ? `Spin Rune (${RUNE_SPIN_COST} Shards)`
             : `Need ${RUNE_SPIN_COST} Shards`;
         const w = ctx.measureText(label).width + 14;
-        ctx.fillStyle = 'rgba(11, 18, 33, 0.88)';
+        ctx.fillStyle = 'rgba(11, 13, 20, 0.9)';
         ctx.fillRect(shrine.x - w / 2, floatY - 38, w, 18);
-        ctx.fillStyle = hasEnough ? '#22D3EE' : '#CBD5E1';
+        ctx.strokeStyle = hasEnough ? '#00E5FF' : '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(shrine.x - w / 2, floatY - 38, w, 18);
+        ctx.fillStyle = hasEnough ? '#00E5FF' : '#CBD5E1';
         ctx.fillText(label, shrine.x, floatY - 25);
       }
     }
@@ -865,6 +873,22 @@ export function renderGameCanvas(
   ctx.closePath();
   ctx.fillStyle = state.voidActive ? 'rgba(139, 92, 246, 0.78)' : 'rgba(109, 40, 217, 0.4)';
   ctx.fill();
+
+  // Draw Shared Camera Sky Ceiling Boundary
+  if (state.mode !== 'tutorial') {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.moveTo(voidLeft, state.ceilingY);
+    ctx.lineTo(voidRight, state.ceilingY);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(11, 13, 20, 0.65)';
+    ctx.fillRect(voidLeft, state.ceilingY - 120, voidRight - voidLeft, 120);
+    ctx.restore();
+  }
 
   ctx.restore();
 

@@ -141,6 +141,7 @@ export function createInitialGameState(
     roundTime: 0,
     voidActive: false,
     voidY: VOID_INITIAL_Y,
+    ceilingY: -420,
     voidStartTime: VOID_TRIGGER_SECONDS,
     highestIslandY: arena.highestIslandY,
     players,
@@ -190,6 +191,7 @@ export function createTutorialGameState(
     roundTime: 0,
     voidActive: false,
     voidY: 660,
+    ceilingY: -420,
     voidStartTime: 9999,
     highestIslandY: arena.highestIslandY,
     players: [trainee, dummy],
@@ -239,6 +241,7 @@ export function startNextRound(state: GameState): void {
   state.roundTime = 0;
   state.voidActive = false;
   state.voidY = VOID_INITIAL_Y;
+  state.ceilingY = -420;
   state.highestIslandY = arena.highestIslandY;
   state.blocks = arena.blocks;
   state.shrines = arena.shrines;
@@ -486,6 +489,9 @@ export function getBuildPreviewTile(
   if (Math.abs(gx * TILE_SIZE) > ARENA_HALF_WIDTH) {
     return { gx, gy, valid: false };
   }
+  if (gy * TILE_SIZE < state.ceilingY + TILE_SIZE) {
+    return { gx, gy, valid: false };
+  }
   if (state.blocks[key]) {
     return { gx, gy, valid: false };
   }
@@ -637,17 +643,24 @@ export function stepGameState(
       );
       state.voidY -= speed * clampedDt;
     }
+
+    // Shared camera ceiling tracks the lowest active fighter and rising void so nobody climbs infinitely away
+    let lowestAliveY = state.voidY - 140;
+    let hasAlive = false;
+    for (const pl of state.players) {
+      if (pl.alive) {
+        if (!hasAlive || pl.y > lowestAliveY) {
+          lowestAliveY = pl.y;
+          hasAlive = true;
+        }
+      }
+    }
+    const desiredCeiling = Math.min(-420, Math.max(lowestAliveY - 460, state.voidY - 720));
+    state.ceilingY += (desiredCeiling - state.ceilingY) * Math.min(1, clampedDt * 4.5);
   }
 
-  // Keep generating higher islands as void or players ascend
-  let minPlayerY = 0;
-  for (const p of state.players) {
-    if (p.alive && p.y < minPlayerY) minPlayerY = p.y;
-  }
-  generateHigherIslandsIfNeeded(
-    state,
-    Math.min(minPlayerY, state.voidY) - 680
-  );
+  // Keep generating higher islands inside/just above the climbable band
+  generateHigherIslandsIfNeeded(state, state.ceilingY - 240);
 
   // Update Shrine cooldowns
   for (const shrine of state.shrines) {
@@ -776,6 +789,12 @@ export function stepGameState(
 
     p.y += p.vy * clampedDt;
     resolveBlockCollisionY(state, p);
+
+    // Enforce shared playable ceiling
+    if (p.y - p.height / 2 < state.ceilingY) {
+      p.y = state.ceilingY + p.height / 2;
+      if (p.vy < 0) p.vy = 0;
+    }
 
     // Actions
     if (input) {
@@ -949,7 +968,7 @@ export function stepGameState(
             shrine.spinsUsed += 1;
             const rolled = rollRuneForPlayer(p.character, p.runes);
             p.runes.push(rolled.id);
-            p.activeSpin = { runeId: rolled.id, timer: 2.8 };
+            p.activeSpin = { runeId: rolled.id, timer: 3.3, seq: state.eventSeq + 1 };
 
             // Immediate effects
             if (rolled.id === 'vital_heart') {
