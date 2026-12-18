@@ -14,7 +14,12 @@ import {
   Circle,
 } from 'lucide-react';
 import type { CharacterId, GameState, PlayerInput } from '../game/types.ts';
-import { CHARACTER_ORDER, CHARACTER_STATS } from '../game/constants.ts';
+import {
+  BOMB_COOLDOWN,
+  CHARACTER_ORDER,
+  CHARACTER_STATS,
+  MAX_BLOCKS_CARRY,
+} from '../game/constants.ts';
 import {
   createInitialGameState,
   createTutorialGameState,
@@ -55,6 +60,13 @@ interface GameArenaProps {
   onExit: () => void;
 }
 
+const ABILITY_BASE_CD: Record<CharacterId, number> = {
+  cleric: 14,
+  knight: 12,
+  merchant: 5,
+  scout: 10,
+};
+
 export const GameArena: React.FC<GameArenaProps> = ({
   mode,
   localPlayerId,
@@ -78,6 +90,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const botMemoriesRef = useRef<Record<string, BotMemory>>({});
   const matchReportedRef = useRef(false);
 
+  const downKeysRef = useRef<Set<string>>(new Set());
   const inputStateRef = useRef<PlayerInput>(createEmptyInput());
   const pendingEdgesRef = useRef({
     jumpPressed: false,
@@ -108,6 +121,29 @@ export const GameArena: React.FC<GameArenaProps> = ({
     triedClassesCount: 1,
   });
 
+  const resetHeldInputs = () => {
+    downKeysRef.current.clear();
+    inputStateRef.current.left = false;
+    inputStateRef.current.right = false;
+    inputStateRef.current.up = false;
+    inputStateRef.current.down = false;
+    pendingEdgesRef.current = {
+      jumpPressed: false,
+      punchPressed: false,
+      buildPressed: false,
+      bombPressed: false,
+      abilityPressed: false,
+      spinPressed: false,
+    };
+  };
+
+  // Clear stuck movement keys whenever Settings overlay opens
+  useEffect(() => {
+    if (showSettings) {
+      resetHeldInputs();
+    }
+  }, [showSettings]);
+
   // Sync incoming remote multiplayer state
   useEffect(() => {
     if (mode === 'pvp' && initialRemoteState) {
@@ -119,7 +155,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
     }
   }, [mode, initialRemoteState]);
 
-  // Initialize Solo PvE match
   const initSoloMatch = () => {
     const botClasses: CharacterId[] = ['knight', 'scout', 'merchant', 'cleric'].filter(
       (c) => c !== selectedCharacter
@@ -159,6 +194,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     localStateRef.current = gs;
     fxRef.current = createRenderFx();
     matchReportedRef.current = false;
+    resetHeldInputs();
     setHudState({ ...gs });
   };
 
@@ -171,6 +207,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     localStateRef.current = gs;
     fxRef.current = createRenderFx();
     matchReportedRef.current = false;
+    resetHeldInputs();
     tutorialProgressRef.current = {
       builtCount: 0,
       punchedOrBombed: false,
@@ -198,16 +235,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, selectedCharacter, botCount, localPlayerId, playerName]);
 
-  // Keyboard & mouse listeners
+  // Keyboard & window focus listeners (prevents movement lock bug on blur / tab switch / contextmenu)
   useEffect(() => {
-    const downKeys = new Set<string>();
-
     const updateHeldDirections = () => {
+      const keys = downKeysRef.current;
       const inp = inputStateRef.current;
-      inp.left = downKeys.has('KeyA') || downKeys.has('ArrowLeft');
-      inp.right = downKeys.has('KeyD') || downKeys.has('ArrowRight');
-      inp.up = downKeys.has('KeyW') || downKeys.has('ArrowUp');
-      inp.down = downKeys.has('KeyS') || downKeys.has('ArrowDown');
+      inp.left = keys.has('KeyA') || keys.has('ArrowLeft');
+      inp.right = keys.has('KeyD') || keys.has('ArrowRight');
+      inp.up = keys.has('KeyW') || keys.has('ArrowUp');
+      inp.down = keys.has('KeyS') || keys.has('ArrowDown');
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -219,8 +255,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
         return;
       }
 
-      const firstPress = !downKeys.has(e.code);
-      downKeys.add(e.code);
+      const keys = downKeysRef.current;
+      const firstPress = !keys.has(e.code);
+      keys.add(e.code);
       updateHeldDirections();
 
       if (!firstPress) return;
@@ -246,19 +283,33 @@ export const GameArena: React.FC<GameArenaProps> = ({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      downKeys.delete(e.code);
+      downKeysRef.current.delete(e.code);
       updateHeldDirections();
+    };
+
+    const onBlur = () => {
+      resetHeldInputs();
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        resetHeldInputs();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
-  // Main 60fps loop (simulation in PvE/Tutorial + canvas rendering in all modes)
+  // Main 60fps loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -325,16 +376,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
               } else if (ev.type === 'rune_spin') {
                 prog.spunRune = true;
                 changed = true;
-              } else if (ev.type === 'heal' || ev.type === 'dash' || ev.type === 'pickup') {
-                if (
-                  frameInput.abilityPressed ||
-                  ev.text === 'AEGIS BASH' ||
-                  ev.text === 'GALE DASH' ||
-                  ev.text === '+1 SHARD'
-                ) {
-                  prog.usedAbility = true;
-                  changed = true;
-                }
+              } else if (
+                ev.type === 'heal' ||
+                ev.type === 'dash' ||
+                ev.type === 'shard_throw'
+              ) {
+                prog.usedAbility = true;
+                changed = true;
               }
             }
           }
@@ -465,6 +513,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
     : CHARACTER_STATS[selectedCharacter];
 
   const voidCountdown = state ? Math.max(0, Math.ceil(state.voidStartTime - state.roundTime)) : 15;
+  const pvpGraceRemaining =
+    state && state.mode !== 'tutorial'
+      ? Math.max(0, Math.ceil(state.pvpGraceSeconds - state.roundTime))
+      : 0;
 
   const groupedRunes = localPlayer
     ? Array.from(new Set(localPlayer.runes)).map((id) => ({
@@ -473,9 +525,57 @@ export const GameArena: React.FC<GameArenaProps> = ({
       }))
     : [];
 
+  // Clear HUD formatting helpers
+  const hpDisplay = localPlayer
+    ? Number.isInteger(localPlayer.hp)
+      ? `${localPlayer.hp}`
+      : localPlayer.hp.toFixed(1)
+    : '12';
+  const hpPct = localPlayer
+    ? Math.max(0, Math.min(100, (localPlayer.hp / localPlayer.maxHp) * 100))
+    : 100;
+
+  const bombPct = localPlayer
+    ? localPlayer.bombCd <= 0
+      ? 100
+      : Math.max(0, Math.min(100, ((BOMB_COOLDOWN - localPlayer.bombCd) / BOMB_COOLDOWN) * 100))
+    : 100;
+
+  const abilityMaxCd = ABILITY_BASE_CD[localPlayer?.character ?? selectedCharacter];
+  const abilityActiveTime = localPlayer
+    ? Math.max(localPlayer.invulnTimer, localPlayer.invisTimer, localPlayer.knightBuffTimer)
+    : 0;
+
+  let abilityLabel = 'READY';
+  let abilityColor = '#00E676';
+  let abilityPct = 100;
+
+  if (localPlayer) {
+    if (abilityActiveTime > 0) {
+      abilityLabel = `ON ${abilityActiveTime.toFixed(1)}s`;
+      abilityColor = '#FFB000';
+      abilityPct = 100;
+    } else if (localPlayer.abilityCd > 0) {
+      abilityLabel = `${localPlayer.abilityCd.toFixed(1)}s`;
+      abilityColor = '#94A3B8';
+      abilityPct = Math.max(
+        0,
+        Math.min(100, ((abilityMaxCd - localPlayer.abilityCd) / abilityMaxCd) * 100)
+      );
+    } else if (localPlayer.character === 'scout' && localPlayer.combatTimer > 0) {
+      abilityLabel = `COMBAT ${localPlayer.combatTimer.toFixed(1)}s`;
+      abilityColor = '#FF3D5A';
+      abilityPct = 35;
+    } else if (localPlayer.character === 'merchant' && localPlayer.shards < 2) {
+      abilityLabel = 'NEED 2';
+      abilityColor = '#FFB000';
+      abilityPct = 50;
+    }
+  }
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0B0D14] select-none">
-      {/* Main 60fps Arena Canvas */}
+      {/* Main 60fps Canvas */}
       <canvas
         ref={canvasRef}
         onMouseMove={handleMouseMove}
@@ -489,7 +589,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
       {/* Top HUD Strip */}
       {state && (
         <div className="pointer-events-none absolute top-0 inset-x-0 z-20 p-3 flex items-start justify-between gap-4">
-          {/* Match & Void Timer */}
           <div className="pointer-events-auto retro-panel px-4 py-2 flex items-center gap-4">
             <div>
               <div className="text-[11px] text-slate-400">
@@ -503,6 +602,18 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 {mode === 'tutorial' ? 'Interactive Training' : `Round ${state.round}`}
               </div>
             </div>
+
+            {mode !== 'tutorial' && pvpGraceRemaining > 0 && (
+              <>
+                <div className="h-7 w-[2px] bg-[#2C354D]" />
+                <div>
+                  <div className="text-[11px] text-slate-400">PvP Grace</div>
+                  <div className="text-sm font-bold font-mono-nums text-[#00E676]">
+                    Safe {pvpGraceRemaining}s
+                  </div>
+                </div>
+              </>
+            )}
 
             {mode !== 'tutorial' && (
               <>
@@ -521,7 +632,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
             )}
           </div>
 
-          {/* Center Fighter Round Wins */}
           {mode !== 'tutorial' && (
             <div className="hidden md:flex items-center gap-2 retro-panel px-3 py-1.5">
               {state.players.map((p) => (
@@ -549,7 +659,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           )}
 
-          {/* Right Utility Buttons */}
           <div className="pointer-events-auto flex items-center gap-2">
             <button
               onClick={() => setShowSettings((v) => !v)}
@@ -576,7 +685,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         </div>
       )}
 
-      {/* Interactive Training Checklist & Class Switcher (No Keybind Text Outside Settings) */}
+      {/* Interactive Training Checklist */}
       {mode === 'tutorial' && localPlayer && (
         <div className="pointer-events-auto absolute top-20 right-3 z-20 w-80 max-w-[calc(100vw-24px)] retro-panel p-4 space-y-3">
           <div className="flex items-center justify-between border-b-2 border-[#2C354D] pb-2">
@@ -712,9 +821,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
       {/* CS-Style Rune Case Unlock Spinner */}
       {localPlayer?.activeSpin && <RuneCaseSpinner activeSpin={localPlayer.activeSpin} />}
 
-      {/* Bottom Left Local Player HUD */}
+      {/* Clearer Bottom-Left Player HUD (HP, Armor, Materials, Bomb & Ability Cooldowns) */}
       {localPlayer && (
-        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col gap-2 max-w-sm">
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col gap-2 w-[420px] max-w-[calc(100vw-24px)]">
           {groupedRunes.length > 0 && (
             <div className="retro-panel flex flex-wrap gap-2 px-3 py-1.5 text-xs">
               {groupedRunes.map(({ def, count }) => (
@@ -726,74 +835,132 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           )}
 
-          <div className="retro-panel p-3.5">
-            <div className="flex items-center justify-between gap-4 mb-2">
-              <div className="flex items-center gap-2">
+          <div className="retro-panel p-4 space-y-3">
+            {/* Identity + Numeric HP + Armor + Void Grace */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
                 <span
-                  className="w-3 h-3 border border-black shrink-0"
+                  className="w-3.5 h-3.5 border border-black shrink-0"
                   style={{ backgroundColor: localPlayer.accentColor }}
                 />
-                <span className="text-sm font-bold text-[#F4F1DE]">{localPlayer.name}</span>
-                <span className="text-xs text-slate-400">· {charMeta.name}</span>
+                <span className="text-sm font-bold text-[#F4F1DE] truncate">{localPlayer.name}</span>
+                <span className="text-xs text-slate-400 shrink-0">· {charMeta.name}</span>
               </div>
-              <div className="flex items-center gap-2 text-xs font-mono-nums">
-                <span className="inline-flex items-center gap-1 text-[#00E676] font-bold">
-                  <Heart className="w-3.5 h-3.5" />
-                  {localPlayer.hp}/{localPlayer.maxHp}
-                </span>
+
+              <div className="flex items-center gap-3 text-xs font-mono-nums shrink-0">
+                {localPlayer.character === 'cleric' && (
+                  <span
+                    className={`font-bold ${
+                      localPlayer.voidTouches === 0 ? 'text-[#FFB000]' : 'text-slate-500'
+                    }`}
+                  >
+                    Void Grace {localPlayer.voidTouches === 0 ? 'Ready' : 'Used'}
+                  </span>
+                )}
                 {localPlayer.armor > 0 && (
                   <span className="inline-flex items-center gap-1 text-[#00E5FF] font-bold">
                     <Shield className="w-3.5 h-3.5" />
-                    {localPlayer.armor}
+                    {Number.isInteger(localPlayer.armor)
+                      ? localPlayer.armor
+                      : localPlayer.armor.toFixed(1)}
                   </span>
                 )}
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#00E676]">
+                  <Heart className="w-4 h-4" />
+                  {hpDisplay} / {localPlayer.maxHp} HP
+                </span>
               </div>
             </div>
 
-            {/* Stepped HP Bar */}
-            <div className="w-full h-2.5 bg-[#0B0D14] border border-[#2C354D] overflow-hidden mb-3">
+            {/* Large High-Contrast HP Bar */}
+            <div className="relative w-full h-3.5 bg-[#0B0D14] border-2 border-[#2C354D] overflow-hidden">
               <div
                 className="h-full transition-all duration-150"
                 style={{
-                  width: `${Math.max(0, Math.min(100, (localPlayer.hp / localPlayer.maxHp) * 100))}%`,
+                  width: `${hpPct}%`,
                   backgroundColor:
-                    localPlayer.hp / localPlayer.maxHp > 0.45
-                      ? '#00E676'
-                      : localPlayer.hp / localPlayer.maxHp > 0.22
-                        ? '#FFB000'
-                        : '#FF3D5A',
+                    hpPct > 45 ? '#00E676' : hpPct > 22 ? '#FFB000' : '#FF3D5A',
                 }}
               />
             </div>
 
-            {/* Resources & Cooldowns */}
+            {/* Clear 4-Tile Materials & Cooldowns Readout */}
             <div className="grid grid-cols-4 gap-2 text-xs">
-              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
-                <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Box className="w-3 h-3 text-[#FFB000]" /> Blocks
+              {/* Blocks Material */}
+              <div className="bg-[#0B0D14] border-2 border-[#2C354D] p-2 flex flex-col justify-between gap-1.5">
+                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                  <Box className="w-3.5 h-3.5 text-[#FFB000]" /> BLOCKS
                 </div>
-                <div className="font-mono-nums font-bold text-[#F4F1DE]">{localPlayer.blocks}</div>
-              </div>
-              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
-                <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-[#00E5FF]" /> Shards
+                <div className="font-mono-nums text-sm font-bold text-[#F4F1DE]">
+                  {localPlayer.blocks}
+                  <span className="text-[10px] text-slate-500">/{MAX_BLOCKS_CARRY}</span>
                 </div>
-                <div className="font-mono-nums font-bold text-[#00E5FF]">{localPlayer.shards}</div>
-              </div>
-              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
-                <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Bomb className="w-3 h-3 text-orange-400" /> Bomb
-                </div>
-                <div className="font-mono-nums font-bold text-[#F4F1DE]">
-                  {localPlayer.bombCd <= 0 ? 'Ready' : `${localPlayer.bombCd.toFixed(1)}s`}
+                <div className="w-full h-1.5 bg-[#141824] overflow-hidden">
+                  <div
+                    className="h-full bg-[#FFB000]"
+                    style={{ width: `${(localPlayer.blocks / MAX_BLOCKS_CARRY) * 100}%` }}
+                  />
                 </div>
               </div>
-              <div className="bg-[#0B0D14] border border-[#2C354D] px-2.5 py-1.5">
-                <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Zap className="w-3 h-3 text-[#FFB000]" /> {charMeta.abilityName.split(' ')[0]}
+
+              {/* Shards Material */}
+              <div className="bg-[#0B0D14] border-2 border-[#2C354D] p-2 flex flex-col justify-between gap-1.5">
+                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5 text-[#00E5FF]" /> SHARDS
                 </div>
-                <div className="font-mono-nums font-bold text-[#F4F1DE]">
-                  {localPlayer.abilityCd <= 0 ? 'Ready' : `${localPlayer.abilityCd.toFixed(1)}s`}
+                <div className="font-mono-nums text-sm font-bold text-[#00E5FF]">
+                  {localPlayer.shards}
+                </div>
+                <div className="text-[10px] text-slate-500 font-mono-nums">
+                  {localPlayer.character === 'merchant'
+                    ? `+1 in ${Math.max(1, Math.ceil(7 - localPlayer.shardRegenTimer))}s`
+                    : '2 = Spin'}
+                </div>
+              </div>
+
+              {/* Bomb Cooldown */}
+              <div className="bg-[#0B0D14] border-2 border-[#2C354D] p-2 flex flex-col justify-between gap-1.5">
+                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                  <Bomb className="w-3.5 h-3.5 text-orange-400" /> BOMB
+                </div>
+                <div
+                  className={`font-mono-nums text-sm font-bold ${
+                    localPlayer.bombCd <= 0 ? 'text-[#00E676]' : 'text-orange-300'
+                  }`}
+                >
+                  {localPlayer.bombCd <= 0 ? 'READY' : `${localPlayer.bombCd.toFixed(1)}s`}
+                </div>
+                <div className="w-full h-1.5 bg-[#141824] overflow-hidden">
+                  <div
+                    className="h-full transition-all duration-100"
+                    style={{
+                      width: `${bombPct}%`,
+                      backgroundColor: localPlayer.bombCd <= 0 ? '#00E676' : '#FB923C',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Class Ability Cooldown / Active State */}
+              <div className="bg-[#0B0D14] border-2 border-[#2C354D] p-2 flex flex-col justify-between gap-1.5">
+                <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1 truncate">
+                  <Zap className="w-3.5 h-3.5 text-[#FFB000] shrink-0" />
+                  <span className="truncate">{charMeta.abilityName.split(' ')[0]}</span>
+                </div>
+                <div
+                  className="font-mono-nums text-xs font-bold truncate"
+                  style={{ color: abilityColor }}
+                >
+                  {abilityLabel}
+                </div>
+                <div className="w-full h-1.5 bg-[#141824] overflow-hidden">
+                  <div
+                    className="h-full transition-all duration-100"
+                    style={{
+                      width: `${abilityPct}%`,
+                      backgroundColor: abilityColor,
+                    }}
+                  />
                 </div>
               </div>
             </div>
@@ -801,7 +968,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
         </div>
       )}
 
-      {/* In-Game Settings & Controls Modal (Controls live ONLY in Settings) */}
+      {/* In-Game Settings & Controls Modal */}
       {showSettings && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#05060A]/80 p-4">
           <SettingsPanel

@@ -52,6 +52,10 @@ class SoundEngine {
       this.tone(ctx, 'sine', 330, 990, now, 0.32, 0.15);
     } else if (type === 'void_rise') {
       this.tone(ctx, 'sawtooth', 110, 82, now, 0.45, 0.14);
+    } else if (type === 'shard_throw') {
+      this.tone(ctx, 'triangle', 620, 940, now, 0.09, 0.1);
+    } else if (type === 'void_bounce') {
+      this.tone(ctx, 'sine', 180, 740, now, 0.24, 0.15);
     }
   }
 

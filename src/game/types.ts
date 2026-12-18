@@ -34,6 +34,7 @@ export interface CharacterStats {
   baseJumps: number;
   moveSpeed: number;
   knockbackResist: number;
+  damageResist: number;
   startBlocks: number;
   startShards: number;
   startArmor: number;
@@ -73,6 +74,7 @@ export interface ResourceDrop {
   kind: 'block' | 'shard' | 'heart';
   amount: number;
   ttl: number;
+  voidBounced?: boolean;
 }
 
 export interface BombEntity {
@@ -85,6 +87,23 @@ export interface BombEntity {
   fuse: number;
   radius: number;
   damage: number;
+  knockbackMult: number;
+  color: string;
+  voidBounced?: boolean;
+}
+
+export interface ProjectileEntity {
+  id: string;
+  ownerId: string;
+  kind: 'shard';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  knockback: number;
+  ttl: number;
   color: string;
 }
 
@@ -93,6 +112,8 @@ export type GameEventType =
   | 'block_place'
   | 'block_break'
   | 'bomb_explode'
+  | 'shard_throw'
+  | 'void_bounce'
   | 'heal'
   | 'rune_spin'
   | 'jump'
@@ -162,8 +183,17 @@ export interface PlayerState {
   runes: RuneId[];
   punchCd: number;
   punchAnim: number;
+  punchAimX: number;
+  punchAimY: number;
   bombCd: number;
   abilityCd: number;
+  invulnTimer: number;
+  invisTimer: number;
+  knightBuffTimer: number;
+  combatTimer: number;
+  shardRegenTimer: number;
+  voidTouches: number;
+  voidBounceCd: number;
   hitFlash: number;
   regenTimer: number;
   blockRegenTimer: number;
@@ -196,12 +226,14 @@ export interface GameState {
   voidY: number;
   ceilingY: number;
   voidStartTime: number;
+  pvpGraceSeconds: number;
   highestIslandY: number;
   players: PlayerState[];
   blocks: Record<string, BlockTile>;
   shrines: RuneShrine[];
   drops: ResourceDrop[];
   bombs: BombEntity[];
+  projectiles: ProjectileEntity[];
   lastRoundWinnerId: string | null;
   matchWinnerId: string | null;
   eventSeq: number;

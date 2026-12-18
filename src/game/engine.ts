@@ -19,12 +19,14 @@ import {
   JUMP_VELOCITY,
   MAX_BLOCKS_CARRY,
   MAX_FALL_SPEED,
+  PLAYER_BLOCK_HP,
   PLAYER_HEIGHT,
   PLAYER_WIDTH,
   PUNCH_BASE_DAMAGE,
   PUNCH_BASE_KNOCKBACK,
   PUNCH_COOLDOWN,
   PUNCH_RANGE,
+  PVP_GRACE_SECONDS,
   RUNE_SPIN_COST,
   TARGET_ROUND_WINS,
   TILE_SIZE,
@@ -54,6 +56,10 @@ function nextUid(prefix: string): string {
   return `${prefix}_${uidCounter}`;
 }
 
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 function pushEvent(
   state: GameState,
   type: GameEventType,
@@ -71,9 +77,14 @@ function pushEvent(
   }
 }
 
+export function isPvpProtected(state: GameState): boolean {
+  return state.mode !== 'tutorial' && state.roundTime < state.pvpGraceSeconds;
+}
+
 export function createPlayerState(seed: PlayerSeed, index: number, total: number): PlayerState {
   const stats = CHARACTER_STATS[seed.character];
   const spread = total <= 1 ? 0 : (index - (total - 1) / 2) * 34;
+  const facing: 1 | -1 = spread <= 0 ? 1 : -1;
 
   return {
     id: seed.id,
@@ -88,7 +99,7 @@ export function createPlayerState(seed: PlayerSeed, index: number, total: number
     vy: 0,
     width: PLAYER_WIDTH,
     height: PLAYER_HEIGHT,
-    facing: spread <= 0 ? 1 : -1,
+    facing,
     hp: stats.baseHp,
     maxHp: stats.baseHp,
     armor: stats.startArmor,
@@ -103,8 +114,17 @@ export function createPlayerState(seed: PlayerSeed, index: number, total: number
     runes: [],
     punchCd: 0,
     punchAnim: 0,
+    punchAimX: facing,
+    punchAimY: 0,
     bombCd: 0,
     abilityCd: 0,
+    invulnTimer: 0,
+    invisTimer: 0,
+    knightBuffTimer: 0,
+    combatTimer: 0,
+    shardRegenTimer: 0,
+    voidTouches: 0,
+    voidBounceCd: 0,
     hitFlash: 0,
     regenTimer: 0,
     blockRegenTimer: 0,
@@ -131,7 +151,7 @@ export function createInitialGameState(
   const arena = buildInitialArena();
   const players = seeds.map((s, idx) => createPlayerState(s, idx, seeds.length));
 
-  const state: GameState = {
+  return {
     mode,
     roomCode,
     round: 1,
@@ -143,19 +163,19 @@ export function createInitialGameState(
     voidY: VOID_INITIAL_Y,
     ceilingY: -420,
     voidStartTime: VOID_TRIGGER_SECONDS,
+    pvpGraceSeconds: PVP_GRACE_SECONDS,
     highestIslandY: arena.highestIslandY,
     players,
     blocks: arena.blocks,
     shrines: arena.shrines,
     drops: [],
     bombs: [],
+    projectiles: [],
     lastRoundWinnerId: null,
     matchWinnerId: null,
     eventSeq: 0,
     events: [],
   };
-
-  return state;
 }
 
 export function createTutorialGameState(
@@ -170,7 +190,7 @@ export function createTutorialGameState(
     1
   );
   trainee.blocks = 24;
-  trainee.shards = 2;
+  trainee.shards = Math.max(3, trainee.shards);
 
   const dummy = createPlayerState(
     { id: 'tut_dummy', name: 'Target Dummy', character: 'knight', isBot: true },
@@ -193,12 +213,14 @@ export function createTutorialGameState(
     voidY: 660,
     ceilingY: -420,
     voidStartTime: 9999,
+    pvpGraceSeconds: 0,
     highestIslandY: arena.highestIslandY,
     players: [trainee, dummy],
     blocks: arena.blocks,
     shrines: arena.shrines,
     drops: [],
     bombs: [],
+    projectiles: [],
     lastRoundWinnerId: null,
     matchWinnerId: null,
     eventSeq: 0,
@@ -228,8 +250,15 @@ export function switchTutorialCharacter(
   p.jumpsLeft = p.maxJumps;
   p.abilityCd = 0;
   p.bombCd = 0;
+  p.invulnTimer = 0;
+  p.invisTimer = 0;
+  p.knightBuffTimer = 0;
+  p.combatTimer = 0;
+  p.shardRegenTimer = 0;
+  p.voidTouches = 0;
+  p.voidBounceCd = 0;
   p.blocks = Math.max(p.blocks, stats.startBlocks);
-  p.shards = Math.max(p.shards, stats.startShards);
+  p.shards = Math.max(p.shards, Math.max(2, stats.startShards));
   pushEvent(state, 'rune_spin', p.x, p.y - 16, p.id, `${stats.name} Ready`, stats.accentColor);
 }
 
@@ -247,6 +276,7 @@ export function startNextRound(state: GameState): void {
   state.shrines = arena.shrines;
   state.drops = [];
   state.bombs = [];
+  state.projectiles = [];
   state.lastRoundWinnerId = null;
 
   const total = state.players.length;
@@ -276,8 +306,17 @@ export function startNextRound(state: GameState): void {
     p.shards = Math.max(p.shards, stats.startShards);
     p.punchCd = 0;
     p.punchAnim = 0;
+    p.punchAimX = p.facing;
+    p.punchAimY = 0;
     p.bombCd = 0;
     p.abilityCd = 0;
+    p.invulnTimer = 0;
+    p.invisTimer = 0;
+    p.knightBuffTimer = 0;
+    p.combatTimer = 0;
+    p.shardRegenTimer = 0;
+    p.voidTouches = 0;
+    p.voidBounceCd = 0;
     p.hitFlash = 0;
     p.regenTimer = 0;
     p.blockRegenTimer = 0;
@@ -302,10 +341,14 @@ function getKnockbackResist(p: PlayerState): number {
   return Math.min(0.75, base + bulwark);
 }
 
+function getDamageResist(p: PlayerState): number {
+  return CHARACTER_STATS[p.character].damageResist;
+}
+
 function resolveBlockCollisionX(state: GameState, p: PlayerState): void {
   const halfW = p.width / 2;
   const halfH = p.height / 2;
-  const leftTile = Math.floor((p.x - halfW) / TILE_SIZE);
+  const leftTile = Math.floor((p.x - halfW + 0.01) / TILE_SIZE);
   const rightTile = Math.floor((p.x + halfW - 0.01) / TILE_SIZE);
   const topTile = Math.floor((p.y - halfH + 3) / TILE_SIZE);
   const bottomTile = Math.floor((p.y + halfH - 3) / TILE_SIZE);
@@ -327,25 +370,25 @@ function resolveBlockCollisionX(state: GameState, p: PlayerState): void {
   }
 }
 
-function resolveBlockCollisionY(state: GameState, p: PlayerState): void {
+function resolveBlockCollisionY(state: GameState, p: PlayerState): boolean {
   const halfW = p.width / 2 - 2;
   const halfH = p.height / 2;
-  const leftTile = Math.floor((p.x - halfW) / TILE_SIZE);
-  const rightTile = Math.floor((p.x + halfW) / TILE_SIZE);
-  const topTile = Math.floor((p.y - halfH) / TILE_SIZE);
-  const bottomTile = Math.floor((p.y + halfH) / TILE_SIZE);
+  const leftTile = Math.floor((p.x - halfW + 0.01) / TILE_SIZE);
+  const rightTile = Math.floor((p.x + halfW - 0.01) / TILE_SIZE);
+  const topTile = Math.floor((p.y - halfH + 0.01) / TILE_SIZE);
+  const bottomTile = Math.floor((p.y + halfH - 0.01) / TILE_SIZE);
 
-  p.onGround = false;
+  let landed = false;
 
   for (let gy = topTile; gy <= bottomTile; gy++) {
     for (let gx = leftTile; gx <= rightTile; gx++) {
       if (state.blocks[blockKey(gx, gy)]) {
         const tileTop = gy * TILE_SIZE;
         const tileBottom = tileTop + TILE_SIZE;
-        if (p.vy > 0) {
+        if (p.vy >= 0) {
           p.y = tileTop - halfH;
           p.vy = 0;
-          p.onGround = true;
+          landed = true;
           p.jumpsLeft = p.maxJumps;
           p.coyoteTimer = COYOTE_TIME;
         } else if (p.vy < 0) {
@@ -355,6 +398,85 @@ function resolveBlockCollisionY(state: GameState, p: PlayerState): void {
       }
     }
   }
+
+  return landed;
+}
+
+function depenetratePlayer(state: GameState, p: PlayerState): void {
+  const halfW = p.width / 2;
+  const halfH = p.height / 2;
+  const leftTile = Math.floor((p.x - halfW + 1) / TILE_SIZE);
+  const rightTile = Math.floor((p.x + halfW - 1) / TILE_SIZE);
+  const topTile = Math.floor((p.y - halfH + 1) / TILE_SIZE);
+  const bottomTile = Math.floor((p.y + halfH - 1) / TILE_SIZE);
+
+  for (let gy = topTile; gy <= bottomTile; gy++) {
+    for (let gx = leftTile; gx <= rightTile; gx++) {
+      if (!state.blocks[blockKey(gx, gy)]) continue;
+      const tileCenterX = gx * TILE_SIZE + TILE_SIZE / 2;
+      const tileCenterY = gy * TILE_SIZE + TILE_SIZE / 2;
+      const dx = p.x - tileCenterX;
+      const dy = p.y - tileCenterY;
+      const overlapX = halfW + TILE_SIZE / 2 - Math.abs(dx);
+      const overlapY = halfH + TILE_SIZE / 2 - Math.abs(dy);
+      if (overlapX > 0 && overlapY > 0) {
+        if (overlapY <= overlapX) {
+          if (dy <= 0) {
+            p.y = gy * TILE_SIZE - halfH;
+            p.onGround = true;
+            p.jumpsLeft = p.maxJumps;
+            p.coyoteTimer = COYOTE_TIME;
+          } else {
+            p.y = (gy + 1) * TILE_SIZE + halfH;
+          }
+          p.vy = 0;
+        } else {
+          if (dx <= 0) {
+            p.x = gx * TILE_SIZE - halfW;
+          } else {
+            p.x = (gx + 1) * TILE_SIZE + halfW;
+          }
+          p.vx = 0;
+        }
+      }
+    }
+  }
+}
+
+function moveAndCollidePlayer(state: GameState, p: PlayerState, dt: number): void {
+  const dispX = Math.abs(p.vx * dt);
+  const dispY = Math.abs(p.vy * dt);
+  const steps = Math.max(1, Math.ceil(Math.max(dispX, dispY) / 9));
+  const stepDt = dt / steps;
+
+  let anyLanded = false;
+  for (let s = 0; s < steps; s++) {
+    p.x += p.vx * stepDt;
+    resolveBlockCollisionX(state, p);
+
+    p.y += p.vy * stepDt;
+    if (resolveBlockCollisionY(state, p)) {
+      anyLanded = true;
+    }
+  }
+
+  p.onGround = anyLanded;
+  if (!anyLanded) {
+    // Check 1px below feet so standing still on a block preserves onGround
+    const footGy = Math.floor((p.y + p.height / 2 + 1) / TILE_SIZE);
+    const leftGx = Math.floor((p.x - p.width / 2 + 3) / TILE_SIZE);
+    const rightGx = Math.floor((p.x + p.width / 2 - 3) / TILE_SIZE);
+    for (let gx = leftGx; gx <= rightGx; gx++) {
+      if (state.blocks[blockKey(gx, footGy)] && p.vy >= 0) {
+        p.onGround = true;
+        p.jumpsLeft = p.maxJumps;
+        p.coyoteTimer = COYOTE_TIME;
+        break;
+      }
+    }
+  }
+
+  depenetratePlayer(state, p);
 }
 
 function damageBlock(state: GameState, key: string, dmg: number): void {
@@ -423,14 +545,31 @@ function applyDamageToPlayer(
 ): void {
   if (!target.alive) return;
 
-  let remainingDmg = rawDamage;
-  if (target.armor > 0) {
+  if (attacker && attacker.id !== target.id && isPvpProtected(state)) {
+    return;
+  }
+
+  if (target.invulnTimer > 0) {
+    return;
+  }
+
+  // Enter combat (breaks Scout invisibility on both sides)
+  target.invisTimer = 0;
+  if (attacker && attacker.id !== target.id) {
+    target.combatTimer = 3.5;
+    attacker.combatTimer = 3.5;
+    attacker.invisTimer = 0;
+  }
+
+  const dmgResist = getDamageResist(target);
+  let remainingDmg = rawDamage * (1 - dmgResist);
+  if (target.armor > 0 && remainingDmg > 0) {
     const absorbed = Math.min(target.armor, remainingDmg);
-    target.armor -= absorbed;
+    target.armor = round2(target.armor - absorbed);
     remainingDmg -= absorbed;
   }
 
-  target.hp = Math.max(0, target.hp - remainingDmg);
+  target.hp = Math.max(0, round2(target.hp - remainingDmg));
   target.hitFlash = 0.22;
 
   const resist = 1 - getKnockbackResist(target);
@@ -441,7 +580,7 @@ function applyDamageToPlayer(
   if (attacker && attacker.id !== target.id) {
     target.lastHitBy = attacker.id;
     target.lastHitTimer = 7.0;
-    attacker.damageDealt += Math.max(rawDamage, 1);
+    attacker.damageDealt = round2(attacker.damageDealt + Math.max(rawDamage * (1 - dmgResist), 0.5));
   }
 }
 
@@ -486,6 +625,12 @@ export function getBuildPreviewTile(
   const gy = Math.floor(ty / TILE_SIZE);
   const key = blockKey(gx, gy);
 
+  const tileCenterX = gx * TILE_SIZE + TILE_SIZE / 2;
+  const tileCenterY = gy * TILE_SIZE + TILE_SIZE / 2;
+  if (Math.hypot(tileCenterX - player.x, tileCenterY - player.y) > BUILD_REACH + TILE_SIZE * 0.65) {
+    return { gx, gy, valid: false };
+  }
+
   if (Math.abs(gx * TILE_SIZE) > ARENA_HALF_WIDTH) {
     return { gx, gy, valid: false };
   }
@@ -501,12 +646,13 @@ export function getBuildPreviewTile(
   const tileTop = gy * TILE_SIZE;
   const tileBottom = tileTop + TILE_SIZE;
 
+  // Strict full-hitbox check (prevents placing blocks inside any player and causing phasing/locks)
   for (const other of state.players) {
     if (!other.alive) continue;
-    const pLeft = other.x - other.width / 2 + 4;
-    const pRight = other.x + other.width / 2 - 4;
-    const pTop = other.y - other.height / 2 + 4;
-    const pBottom = other.y + other.height / 2 - 4;
+    const pLeft = other.x - other.width / 2 - 1;
+    const pRight = other.x + other.width / 2 + 1;
+    const pTop = other.y - other.height / 2 - 1;
+    const pBottom = other.y + other.height / 2 + 1;
     if (tileRight > pLeft && tileLeft < pRight && tileBottom > pTop && tileTop < pBottom) {
       return { gx, gy, valid: false };
     }
@@ -519,7 +665,6 @@ function detonateBomb(state: GameState, bomb: BombEntity): void {
   const owner = state.players.find((p) => p.id === bomb.ownerId) ?? null;
   pushEvent(state, 'bomb_explode', bomb.x, bomb.y, bomb.ownerId, undefined, bomb.color);
 
-  // Damage blocks in radius
   const minGx = Math.floor((bomb.x - bomb.radius) / TILE_SIZE);
   const maxGx = Math.floor((bomb.x + bomb.radius) / TILE_SIZE);
   const minGy = Math.floor((bomb.y - bomb.radius) / TILE_SIZE);
@@ -530,14 +675,16 @@ function detonateBomb(state: GameState, bomb: BombEntity): void {
       const cx = gx * TILE_SIZE + TILE_SIZE / 2;
       const cy = gy * TILE_SIZE + TILE_SIZE / 2;
       if (Math.hypot(cx - bomb.x, cy - bomb.y) <= bomb.radius) {
-        damageBlock(state, blockKey(gx, gy), 3);
+        damageBlock(state, blockKey(gx, gy), 4);
       }
     }
   }
 
-  // Damage and launch players
+  const protectedPvp = isPvpProtected(state);
+
   for (const p of state.players) {
     if (!p.alive) continue;
+    if (protectedPvp && owner && p.id !== owner.id) continue;
     const dx = p.x - bomb.x;
     const dy = p.y - bomb.y;
     const dist = Math.hypot(dx, dy);
@@ -545,13 +692,14 @@ function detonateBomb(state: GameState, bomb: BombEntity): void {
       const nx = dist > 1 ? dx / dist : 0;
       const ny = dist > 1 ? dy / dist : -1;
       const falloff = Math.max(0.55, 1 - dist / (bomb.radius + 24));
+      const kbBoost = bomb.knockbackMult || 1;
       applyDamageToPlayer(
         state,
         p,
         owner,
         bomb.damage,
-        nx * 540 * falloff,
-        (ny * 420 - 240) * falloff
+        nx * 540 * falloff * kbBoost,
+        (ny * 420 - 240) * falloff * kbBoost
       );
     }
   }
@@ -572,6 +720,7 @@ function eliminateOrRevive(state: GameState, player: PlayerState, voidKO: boolea
     player.vy = -720;
     player.vx = -Math.sign(player.x || 1) * 140;
     player.jumpsLeft = player.maxJumps;
+    player.voidBounceCd = 0.45;
     pushEvent(state, 'revive', player.x, player.y, player.id, 'PHOENIX REVIVE!', '#FBBF24');
     return;
   }
@@ -588,13 +737,57 @@ function eliminateOrRevive(state: GameState, player: PlayerState, voidKO: boolea
       killer.roundKills += 1;
       const vamp = countRune(killer.runes, 'vampiric_edge');
       if (vamp > 0 && killer.alive) {
-        killer.hp = Math.min(killer.maxHp, killer.hp + vamp * 3);
+        killer.hp = Math.min(killer.maxHp, round2(killer.hp + vamp * 3));
         pushEvent(state, 'heal', killer.x, killer.y, killer.id, `+${vamp * 3} HP`, '#FB7185');
       }
     }
   }
 
   pushEvent(state, 'ko', player.x, player.y, player.id, `${player.name} KO!`, '#EF4444');
+}
+
+function handleVoidContact(state: GameState, p: PlayerState): void {
+  if (p.voidBounceCd > 0) return;
+
+  // Cleric 5s Invulnerability: cannot die from Void and launches high back into the air
+  if (p.invulnTimer > 0) {
+    p.y = state.voidY - p.height / 2 - 8;
+    p.vy = -790;
+    p.jumpsLeft = p.maxJumps;
+    p.voidBounceCd = 0.45;
+    pushEvent(state, 'void_bounce', p.x, state.voidY - 12, p.id, 'SANCTUARY LAUNCH!', '#FBBF24');
+    return;
+  }
+
+  // Cleric Class Trait: must touch the Void twice per round to die from it
+  if (p.character === 'cleric') {
+    p.voidTouches += 1;
+    if (p.voidTouches === 1) {
+      p.y = state.voidY - p.height / 2 - 8;
+      p.vy = -740;
+      p.jumpsLeft = p.maxJumps;
+      p.voidBounceCd = 0.45;
+      pushEvent(state, 'void_bounce', p.x, state.voidY - 12, p.id, 'VOID GRACE (1/2)', '#F59E0B');
+      return;
+    }
+    eliminateOrRevive(state, p, true);
+    return;
+  }
+
+  // General Void Bounce feature: touching the Void deals 6 Void damage and launches you up if you survive
+  const voidDmg = 6;
+  if (p.hp > voidDmg) {
+    p.hp = round2(p.hp - voidDmg);
+    p.hitFlash = 0.28;
+    p.y = state.voidY - p.height / 2 - 8;
+    p.vy = -700;
+    p.jumpsLeft = p.maxJumps;
+    p.voidBounceCd = 0.45;
+    pushEvent(state, 'void_bounce', p.x, state.voidY - 12, p.id, 'VOID BOUNCE -6 HP', '#A855F7');
+    return;
+  }
+
+  eliminateOrRevive(state, p, true);
 }
 
 export function stepGameState(
@@ -628,7 +821,6 @@ export function stepGameState(
   // FIGHTING phase
   state.roundTime += clampedDt;
 
-  // Rising Void after 15 seconds (disabled in tutorial so players can practice safely)
   if (state.mode !== 'tutorial') {
     if (!state.voidActive && state.roundTime >= state.voidStartTime) {
       state.voidActive = true;
@@ -644,7 +836,7 @@ export function stepGameState(
       state.voidY -= speed * clampedDt;
     }
 
-    // Shared camera ceiling tracks the lowest active fighter and rising void so nobody climbs infinitely away
+    // Shared camera ceiling tracks the lowest active fighter and rising void
     let lowestAliveY = state.voidY - 140;
     let hasAlive = false;
     for (const pl of state.players) {
@@ -659,15 +851,15 @@ export function stepGameState(
     state.ceilingY += (desiredCeiling - state.ceilingY) * Math.min(1, clampedDt * 4.5);
   }
 
-  // Keep generating higher islands inside/just above the climbable band
   generateHigherIslandsIfNeeded(state, state.ceilingY - 240);
 
-  // Update Shrine cooldowns
   for (const shrine of state.shrines) {
     if (shrine.cooldown > 0) {
       shrine.cooldown = Math.max(0, shrine.cooldown - clampedDt);
     }
   }
+
+  const protectedPvp = isPvpProtected(state);
 
   // Update each player
   for (const p of state.players) {
@@ -682,9 +874,24 @@ export function stepGameState(
     if (p.punchAnim > 0) p.punchAnim = Math.max(0, p.punchAnim - clampedDt);
     if (p.bombCd > 0) p.bombCd = Math.max(0, p.bombCd - clampedDt);
     if (p.abilityCd > 0) p.abilityCd = Math.max(0, p.abilityCd - clampedDt);
+    if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - clampedDt);
+    if (p.invisTimer > 0) p.invisTimer = Math.max(0, p.invisTimer - clampedDt);
+    if (p.knightBuffTimer > 0) p.knightBuffTimer = Math.max(0, p.knightBuffTimer - clampedDt);
+    if (p.combatTimer > 0) p.combatTimer = Math.max(0, p.combatTimer - clampedDt);
+    if (p.voidBounceCd > 0) p.voidBounceCd = Math.max(0, p.voidBounceCd - clampedDt);
     if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - clampedDt);
     if (p.lastHitTimer > 0) p.lastHitTimer = Math.max(0, p.lastHitTimer - clampedDt);
     if (p.coyoteTimer > 0) p.coyoteTimer = Math.max(0, p.coyoteTimer - clampedDt);
+
+    // Merchant passive: +1 Shard every 7 seconds
+    if (p.character === 'merchant') {
+      p.shardRegenTimer += clampedDt;
+      if (p.shardRegenTimer >= 7.0) {
+        p.shardRegenTimer -= 7.0;
+        p.shards += 1;
+        pushEvent(state, 'pickup', p.x, p.y - 16, p.id, '+1 SHARD', '#22D3EE');
+      }
+    }
 
     // Passive Regen Aura rune
     const regenStacks = countRune(p.runes, 'regen_aura');
@@ -693,12 +900,12 @@ export function stepGameState(
       const interval = 6 / regenStacks;
       if (p.regenTimer >= interval) {
         p.regenTimer = 0;
-        p.hp = Math.min(p.maxHp, p.hp + 1);
+        p.hp = Math.min(p.maxHp, round2(p.hp + 1));
         pushEvent(state, 'heal', p.x, p.y - 16, p.id, '+1 HP', '#34D399');
       }
     }
 
-    // Slow passive building block trickle so players don't permanently softlock
+    // Slow passive building block trickle
     if (p.blocks < 6) {
       p.blockRegenTimer += clampedDt;
       if (p.blockRegenTimer >= 4.2) {
@@ -713,26 +920,6 @@ export function stepGameState(
       p.dashTimer = Math.max(0, p.dashTimer - clampedDt);
       p.vx = p.dashVx;
       p.vy = p.dashVy;
-
-      // Knight Aegis Bash hits enemies & weak blocks during dash
-      if (p.character === 'knight') {
-        for (const other of state.players) {
-          if (other.id === p.id || !other.alive || other.hitFlash > 0.05) continue;
-          if (Math.hypot(other.x - p.x, other.y - p.y) < 38) {
-            applyDamageToPlayer(
-              state,
-              other,
-              p,
-              1,
-              Math.sign(p.dashVx || p.facing) * 480,
-              -220
-            );
-          }
-        }
-        const frontGx = Math.floor((p.x + Math.sign(p.dashVx || p.facing) * 20) / TILE_SIZE);
-        const frontGy = Math.floor(p.y / TILE_SIZE);
-        damageBlock(state, blockKey(frontGx, frontGy), 2);
-      }
     } else if (input) {
       const speed = getMoveSpeed(p);
       const accel = p.onGround ? 2600 : 1750;
@@ -779,16 +966,12 @@ export function stepGameState(
       }
     }
 
-    // Gravity & Movement integration
     if (p.dashTimer <= 0) {
       p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * clampedDt);
     }
 
-    p.x += p.vx * clampedDt;
-    resolveBlockCollisionX(state, p);
-
-    p.y += p.vy * clampedDt;
-    resolveBlockCollisionY(state, p);
+    // Sub-stepped movement & collision (prevents block-phasing / tunneling)
+    moveAndCollidePlayer(state, p, clampedDt);
 
     // Enforce shared playable ceiling
     if (p.y - p.height / 2 < state.ceilingY) {
@@ -798,57 +981,72 @@ export function stepGameState(
 
     // Actions
     if (input) {
-      // Standard Punch (1 base dmg + knockback + block dmg)
+      // Standard Punch (1 base dmg + knockback + block dmg, range matched to jump height)
       if (input.punchPressed && p.punchCd <= 0) {
         p.punchCd = PUNCH_COOLDOWN;
-        p.punchAnim = 0.2;
+        p.punchAnim = 0.22;
+        p.invisTimer = 0;
         const { ax, ay } = computeAimUnit(p, input);
+        p.punchAimX = ax;
+        p.punchAimY = ay;
         if (Math.abs(ax) > 0.15) p.facing = ax >= 0 ? 1 : -1;
 
         const hasTempest = countRune(p.runes, 'tempest_fist') > 0;
         const titanStacks = countRune(p.runes, 'titan_knuckles');
         const punchDmg = PUNCH_BASE_DAMAGE + titanStacks;
-        const kbMult = 1 + titanStacks * 0.3 + (hasTempest ? 0.4 : 0);
-        const reach = hasTempest ? PUNCH_RANGE + 26 : PUNCH_RANGE;
+        const knightSurge = p.knightBuffTimer > 0 ? 1.6 : 1.0;
+        const kbMult = (1 + titanStacks * 0.3 + (hasTempest ? 0.4 : 0)) * knightSurge;
+        const reach = hasTempest ? PUNCH_RANGE + 32 : PUNCH_RANGE;
 
-        const hitCenterX = p.x + ax * 28;
-        const hitCenterY = p.y + ay * 24;
+        const fxX = p.x + ax * Math.min(reach * 0.55, 58);
+        const fxY = p.y + ay * Math.min(reach * 0.55, 58);
         pushEvent(
           state,
           'punch',
-          hitCenterX,
-          hitCenterY,
+          fxX,
+          fxY,
           p.id,
           undefined,
-          hasTempest ? '#06B6D4' : p.accentColor
+          hasTempest ? '#06B6D4' : p.knightBuffTimer > 0 ? '#60A5FA' : p.accentColor
         );
 
-        // Hit opponents
-        for (const other of state.players) {
-          if (other.id === p.id || !other.alive) continue;
-          const dist = Math.hypot(other.x - hitCenterX, other.y - hitCenterY);
-          if (dist <= reach) {
-            const dirX = Math.abs(ax) > 0.2 ? Math.sign(ax) : Math.sign(other.x - p.x || p.facing);
-            const kb = PUNCH_BASE_KNOCKBACK * kbMult;
-            applyDamageToPlayer(
-              state,
-              other,
-              p,
-              punchDmg,
-              dirX * kb,
-              Math.min(-180, ay * kb - 160)
-            );
+        // Hit opponents inside punch range (disabled during PvP grace)
+        if (!protectedPvp) {
+          for (const other of state.players) {
+            if (other.id === p.id || !other.alive) continue;
+            const dx = other.x - p.x;
+            const dy = other.y - p.y;
+            const dist = Math.hypot(dx, dy);
+            const inArc = dist <= 32 || (dist > 0 && (dx * ax + dy * ay) / dist >= -0.25);
+            if (dist <= reach && inArc) {
+              const dirX = Math.abs(ax) > 0.2 ? Math.sign(ax) : Math.sign(other.x - p.x || p.facing);
+              const kb = PUNCH_BASE_KNOCKBACK * kbMult;
+              applyDamageToPlayer(
+                state,
+                other,
+                p,
+                punchDmg,
+                dirX * kb,
+                Math.min(-180, ay * kb - 160)
+              );
+            }
           }
         }
 
-        // Hit destructible blocks
-        const blkGx = Math.floor((p.x + ax * 30) / TILE_SIZE);
-        const blkGy = Math.floor((p.y + ay * 26) / TILE_SIZE);
-        const targetKey = blockKey(blkGx, blkGy);
-        if (state.blocks[targetKey]) {
-          damageBlock(state, targetKey, punchDmg);
+        // Hit destructible blocks along the extended punch reach
+        let hitBlockKey: string | null = null;
+        for (const stepDist of [24, 52, 80, Math.max(88, reach - 12)]) {
+          const blkGx = Math.floor((p.x + ax * stepDist) / TILE_SIZE);
+          const blkGy = Math.floor((p.y + ay * stepDist) / TILE_SIZE);
+          const k = blockKey(blkGx, blkGy);
+          if (state.blocks[k]) {
+            hitBlockKey = k;
+            break;
+          }
+        }
+        if (hitBlockKey) {
+          damageBlock(state, hitBlockKey, punchDmg);
         } else {
-          // Also check chest-level block in facing direction
           const frontKey = blockKey(
             Math.floor((p.x + p.facing * 26) / TILE_SIZE),
             Math.floor(p.y / TILE_SIZE)
@@ -859,7 +1057,7 @@ export function stepGameState(
         }
       }
 
-      // Build Block (Bommy-style building)
+      // Build Block (strictly non-overlapping)
       if (input.buildPressed && p.blocks > 0) {
         const preview = getBuildPreviewTile(state, p, input);
         if (preview.valid) {
@@ -869,8 +1067,8 @@ export function stepGameState(
             gx: preview.gx,
             gy: preview.gy,
             type: 'player_block',
-            hp: 2,
-            maxHp: 2,
+            hp: PLAYER_BLOCK_HP,
+            maxHp: PLAYER_BLOCK_HP,
             ownerId: p.id,
             color: p.accentColor,
           };
@@ -889,6 +1087,7 @@ export function stepGameState(
 
       // Throw Bomb
       if (input.bombPressed && p.bombCd <= 0) {
+        p.invisTimer = 0;
         const fuseStacks = countRune(p.runes, 'demolition_fuse');
         p.bombCd = BOMB_COOLDOWN * (fuseStacks > 0 ? Math.pow(0.7, fuseStacks) : 1);
         const { ax, ay } = computeAimUnit(p, input);
@@ -902,58 +1101,54 @@ export function stepGameState(
           fuse: 1.35,
           radius: 90 + fuseStacks * 26,
           damage: 2 + fuseStacks,
+          knockbackMult: p.knightBuffTimer > 0 ? 1.5 : 1.0,
           color: p.accentColor,
         });
       }
 
-      // Class Ability
+      // Reworked Class Abilities
       if (input.abilityPressed && p.abilityCd <= 0) {
         if (p.character === 'cleric') {
-          p.abilityCd = 10;
-          const healAmt = 3;
-          p.hp = Math.min(p.maxHp, p.hp + healAmt);
-          pushEvent(state, 'heal', p.x, p.y, p.id, `+${healAmt} HP`, '#F59E0B');
-          for (const other of state.players) {
-            if (other.id === p.id || !other.alive) continue;
-            const d = Math.hypot(other.x - p.x, other.y - p.y);
-            if (d < 92) {
-              const nx = d > 1 ? (other.x - p.x) / d : p.facing;
-              applyDamageToPlayer(state, other, p, 0, nx * 380, -200);
-            }
-          }
+          p.abilityCd = 14;
+          p.invulnTimer = 5;
+          pushEvent(state, 'heal', p.x, p.y - 16, p.id, 'SANCTUARY 5s!', '#F59E0B');
         } else if (p.character === 'knight') {
-          p.abilityCd = 6.5;
-          const { ax } = computeAimUnit(p, input);
-          const dir = Math.abs(ax) > 0.15 ? Math.sign(ax) : p.facing;
-          p.facing = dir >= 0 ? 1 : -1;
-          p.dashTimer = 0.22;
-          p.dashVx = p.facing * 560;
-          p.dashVy = -40;
-          pushEvent(state, 'dash', p.x, p.y, p.id, 'AEGIS BASH', '#93C5FD');
+          p.abilityCd = 12;
+          p.knightBuffTimer = 7;
+          pushEvent(state, 'dash', p.x, p.y - 16, p.id, 'IRON SURGE 7s!', '#93C5FD');
         } else if (p.character === 'merchant') {
-          p.abilityCd = 5.5;
-          if (p.blocks >= 2) {
-            p.blocks -= 2;
-            p.shards += 1;
-            pushEvent(state, 'pickup', p.x, p.y - 16, p.id, '+1 SHARD', '#FBBF24');
+          if (p.shards >= 2) {
+            p.shards -= 2;
+            p.abilityCd = 5;
+            p.invisTimer = 0;
+            const { ax, ay } = computeAimUnit(p, input);
+            if (Math.abs(ax) > 0.15) p.facing = ax >= 0 ? 1 : -1;
+            state.projectiles.push({
+              id: nextUid('proj'),
+              ownerId: p.id,
+              kind: 'shard',
+              x: p.x + ax * 18,
+              y: p.y - 4 + ay * 12,
+              vx: ax * 700 + p.vx * 0.15,
+              vy: ay * 700 - 25,
+              radius: 10,
+              damage: 2,
+              knockback: 540,
+              ttl: 1.6,
+              color: '#22D3EE',
+            });
+            pushEvent(state, 'shard_throw', p.x, p.y - 10, p.id, 'SHARD TOSS', '#22D3EE');
           } else {
-            pushEvent(state, 'punch', p.x, p.y, p.id, 'COIN BURST', '#FBBF24');
-            for (const other of state.players) {
-              if (other.id === p.id || !other.alive) continue;
-              const d = Math.hypot(other.x - p.x, other.y - p.y);
-              if (d < 95) {
-                const nx = d > 1 ? (other.x - p.x) / d : p.facing;
-                applyDamageToPlayer(state, other, p, 1, nx * 390, -210);
-              }
-            }
+            pushEvent(state, 'pickup', p.x, p.y - 18, p.id, 'NEED 2 SHARDS', '#FBBF24');
           }
         } else if (p.character === 'scout') {
-          p.abilityCd = 4.2;
-          const { ax, ay } = computeAimUnit(p, input);
-          p.dashTimer = 0.18;
-          p.dashVx = ax * 640;
-          p.dashVy = ay * 540 - 60;
-          pushEvent(state, 'dash', p.x, p.y, p.id, 'GALE DASH', '#FCA5A5');
+          if (p.combatTimer > 0) {
+            pushEvent(state, 'pickup', p.x, p.y - 18, p.id, 'IN COMBAT!', '#FCA5A5');
+          } else {
+            p.abilityCd = 10;
+            p.invisTimer = 5;
+            pushEvent(state, 'dash', p.x, p.y - 16, p.id, 'PHANTOM CLOAK', '#FCA5A5');
+          }
         }
       }
 
@@ -964,23 +1159,23 @@ export function stepGameState(
           const dist = Math.hypot(shrine.x - p.x, shrine.y - 16 - p.y);
           if (dist <= 64) {
             p.shards -= RUNE_SPIN_COST;
+            p.invisTimer = 0;
             shrine.cooldown = 3.5;
             shrine.spinsUsed += 1;
             const rolled = rollRuneForPlayer(p.character, p.runes);
             p.runes.push(rolled.id);
             p.activeSpin = { runeId: rolled.id, timer: 3.3, seq: state.eventSeq + 1 };
 
-            // Immediate effects
             if (rolled.id === 'vital_heart') {
               p.maxHp += 3;
-              p.hp = Math.min(p.maxHp, p.hp + 3);
+              p.hp = round2(Math.min(p.maxHp, p.hp + 3));
             } else if (rolled.id === 'sky_boots') {
               p.maxJumps += 1;
               p.jumpsLeft += 1;
             } else if (rolled.id === 'masonry_kit') {
               p.blocks = Math.min(MAX_BLOCKS_CARRY, p.blocks + 14);
             } else if (rolled.id === 'iron_bulwark') {
-              p.armor += 2;
+              p.armor = round2(p.armor + 2);
             }
 
             pushEvent(
@@ -1001,12 +1196,73 @@ export function stepGameState(
     // Check lethal damage, horizontal out-of-bounds, or rising void
     const outOfBounds = Math.abs(p.x) > ARENA_HALF_WIDTH + 140;
     const hitVoid = p.y + p.height / 2 > state.voidY + 8;
-    if (p.hp <= 0 || outOfBounds || hitVoid) {
-      eliminateOrRevive(state, p, hitVoid || outOfBounds);
+
+    if (p.hp <= 0) {
+      eliminateOrRevive(state, p, false);
+    } else if (outOfBounds) {
+      if (p.invulnTimer > 0) {
+        p.x = Math.sign(p.x) * (ARENA_HALF_WIDTH + 100);
+        p.vx = -Math.sign(p.x) * 420;
+        p.vy = -420;
+        pushEvent(state, 'void_bounce', p.x, p.y, p.id, 'WARD BOUNCE!', '#FBBF24');
+      } else {
+        eliminateOrRevive(state, p, true);
+      }
+    } else if (hitVoid) {
+      handleVoidContact(state, p);
     }
   }
 
-  // Update Bombs
+  // Update Shard Projectiles
+  for (let i = state.projectiles.length - 1; i >= 0; i--) {
+    const pr = state.projectiles[i];
+    pr.ttl -= clampedDt;
+    pr.vy = Math.min(MAX_FALL_SPEED, pr.vy + GRAVITY * 0.22 * clampedDt);
+    pr.x += pr.vx * clampedDt;
+    pr.y += pr.vy * clampedDt;
+
+    let destroy = pr.ttl <= 0 || pr.y > state.voidY + 40 || Math.abs(pr.x) > ARENA_HALF_WIDTH + 200;
+
+    const gx = Math.floor(pr.x / TILE_SIZE);
+    const gy = Math.floor(pr.y / TILE_SIZE);
+    const hitKey = blockKey(gx, gy);
+    if (state.blocks[hitKey]) {
+      damageBlock(state, hitKey, 2);
+      pushEvent(state, 'block_break', pr.x, pr.y, pr.ownerId, undefined, '#22D3EE');
+      destroy = true;
+    }
+
+    if (!destroy && !protectedPvp) {
+      const owner = state.players.find((pl) => pl.id === pr.ownerId) ?? null;
+      for (const target of state.players) {
+        if (!target.alive || target.id === pr.ownerId) continue;
+        if (
+          Math.abs(target.x - pr.x) <= target.width / 2 + pr.radius &&
+          Math.abs(target.y - pr.y) <= target.height / 2 + pr.radius
+        ) {
+          const dirX = Math.sign(pr.vx || 1);
+          const kbBoost = owner && owner.knightBuffTimer > 0 ? 1.5 : 1.0;
+          applyDamageToPlayer(
+            state,
+            target,
+            owner,
+            pr.damage,
+            dirX * pr.knockback * kbBoost,
+            -270 * kbBoost
+          );
+          pushEvent(state, 'punch', pr.x, pr.y, pr.ownerId, 'SHARD HIT!', '#22D3EE');
+          destroy = true;
+          break;
+        }
+      }
+    }
+
+    if (destroy) {
+      state.projectiles.splice(i, 1);
+    }
+  }
+
+  // Update Bombs (with Void surface bounce!)
   for (let i = state.bombs.length - 1; i >= 0; i--) {
     const b = state.bombs[i];
     b.fuse -= clampedDt;
@@ -1014,12 +1270,19 @@ export function stepGameState(
     b.x += b.vx * clampedDt;
     b.y += b.vy * clampedDt;
 
+    if (b.y > state.voidY - 4 && !b.voidBounced) {
+      b.voidBounced = true;
+      b.y = state.voidY - 6;
+      b.vy = -420;
+      b.vx *= 0.8;
+      pushEvent(state, 'void_bounce', b.x, state.voidY - 8, b.ownerId, undefined, '#A855F7');
+    }
+
     const gx = Math.floor(b.x / TILE_SIZE);
     const gy = Math.floor(b.y / TILE_SIZE);
-    let explode = b.fuse <= 0 || b.y > state.voidY;
+    let explode = b.fuse <= 0 || (b.voidBounced && b.y > state.voidY + 24);
 
     if (state.blocks[blockKey(gx, gy)]) {
-      // Bounce slightly or detonate on impact if moving fast
       if (Math.hypot(b.vx, b.vy) > 220) {
         b.vy = -Math.abs(b.vy) * 0.45;
         b.vx *= 0.65;
@@ -1045,7 +1308,7 @@ export function stepGameState(
     }
   }
 
-  // Update Drops & Pickups
+  // Update Drops & Pickups (with Void surface bounce!)
   for (let i = state.drops.length - 1; i >= 0; i--) {
     const d = state.drops[i];
     d.ttl -= clampedDt;
@@ -1053,6 +1316,12 @@ export function stepGameState(
     d.x += d.vx * clampedDt;
     d.y += d.vy * clampedDt;
     d.vx *= 0.94;
+
+    if (d.y > state.voidY - 4 && !d.voidBounced) {
+      d.voidBounced = true;
+      d.y = state.voidY - 8;
+      d.vy = -340;
+    }
 
     const gx = Math.floor(d.x / TILE_SIZE);
     const gy = Math.floor((d.y + 8) / TILE_SIZE);
@@ -1072,7 +1341,7 @@ export function stepGameState(
           p.shards += d.amount;
           pushEvent(state, 'pickup', p.x, p.y - 12, p.id, `+${d.amount} Shards`, '#22D3EE');
         } else if (d.kind === 'heart') {
-          p.hp = Math.min(p.maxHp, p.hp + d.amount);
+          p.hp = Math.min(p.maxHp, round2(p.hp + d.amount));
           pushEvent(state, 'heal', p.x, p.y - 12, p.id, `+${d.amount} HP`, '#FB7185');
         }
         collected = true;
@@ -1080,7 +1349,7 @@ export function stepGameState(
       }
     }
 
-    if (collected || d.ttl <= 0 || d.y > state.voidY) {
+    if (collected || d.ttl <= 0 || (d.voidBounced && d.y > state.voidY + 30)) {
       state.drops.splice(i, 1);
     }
   }
@@ -1107,6 +1376,7 @@ export function stepGameState(
           p.vx = 0;
           p.vy = 0;
           p.jumpsLeft = p.maxJumps;
+          p.voidTouches = 0;
           pushEvent(state, 'revive', p.x, p.y, p.id, 'Reset to Center', '#38BDF8');
         }
         if (p.blocks < 10) {

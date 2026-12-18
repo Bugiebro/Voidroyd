@@ -8,14 +8,14 @@ export function blockKey(gx: number, gy: number): string {
 function makeBlock(gx: number, gy: number, type: BlockType): BlockTile {
   const maxHp =
     type === 'stone'
-      ? 5
+      ? 8
       : type === 'grass'
-        ? 3
+        ? 5
         : type === 'crystal'
-          ? 2
+          ? 3
           : type === 'wood'
-            ? 2
-            : 2;
+            ? 4
+            : 4;
   return {
     key: blockKey(gx, gy),
     gx,

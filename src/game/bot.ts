@@ -1,6 +1,7 @@
 import type { GameState, PlayerInput, PlayerState } from './types.ts';
-import { ARENA_HALF_WIDTH, RUNE_SPIN_COST, TILE_SIZE } from './constants.ts';
+import { ARENA_HALF_WIDTH, PUNCH_RANGE, RUNE_SPIN_COST, TILE_SIZE } from './constants.ts';
 import { blockKey } from './mapGen.ts';
+import { isPvpProtected } from './engine.ts';
 
 export interface BotMemory {
   decisionTimer: number;
@@ -116,11 +117,11 @@ export function computeBotInput(
   }
   mem.lastX = bot.x;
 
-  // Find nearest living opponent
+  // Find nearest visible living opponent
   let nearestEnemy: PlayerState | null = null;
   let nearestEnemyDist = Infinity;
   for (const other of state.players) {
-    if (other.id === bot.id || !other.alive) continue;
+    if (other.id === bot.id || !other.alive || other.invisTimer > 0) continue;
     const d = Math.hypot(other.x - bot.x, other.y - bot.y);
     if (d < nearestEnemyDist) {
       nearestEnemyDist = d;
@@ -151,6 +152,7 @@ export function computeBotInput(
     }
   }
 
+  const protectedPvp = isPvpProtected(state);
   const voidDanger = state.voidActive && bot.y > state.voidY - 210;
   const criticalVoid = bot.y > state.voidY - 115;
 
@@ -186,7 +188,7 @@ export function computeBotInput(
   } else if (nearestDrop && nearestDrop.dist < 180) {
     mem.targetX = nearestDrop.x;
     mem.targetY = nearestDrop.y;
-  } else if (nearestEnemy) {
+  } else if (nearestEnemy && !protectedPvp) {
     mem.targetX = nearestEnemy.x;
     mem.targetY = nearestEnemy.y;
   } else {
@@ -291,10 +293,9 @@ export function computeBotInput(
     mem.stuckTimer = 0;
   }
 
-  // Combat actions against nearby enemy
-  if (nearestEnemy) {
-    const edy = nearestEnemy.y - bot.y;
-    if (nearestEnemyDist < 68 && bot.punchCd <= 0) {
+  // Combat actions against nearby enemy (after PvP grace)
+  if (nearestEnemy && !protectedPvp) {
+    if (nearestEnemyDist < PUNCH_RANGE - 14 && bot.punchCd <= 0) {
       input.punchPressed = true;
       input.aimX = nearestEnemy.x;
       input.aimY = nearestEnemy.y;
@@ -312,37 +313,45 @@ export function computeBotInput(
     }
 
     if (bot.abilityCd <= 0) {
-      if (bot.character === 'cleric' && bot.hp <= bot.maxHp - 3) {
-        input.abilityPressed = true;
-      } else if (bot.character === 'knight' && nearestEnemyDist < 120 && Math.abs(edy) < 55) {
-        input.abilityPressed = true;
-        input.aimX = nearestEnemy.x;
-        input.aimY = nearestEnemy.y;
-        input.hasAim = true;
-      } else if (bot.character === 'merchant' && bot.blocks >= 8 && bot.shards < RUNE_SPIN_COST) {
-        input.abilityPressed = true;
-      } else if (
-        bot.character === 'scout' &&
-        !ceilingBlocked &&
-        (criticalVoid || (nearestEnemyDist < 170 && Math.random() < 0.04))
+      if (
+        bot.character === 'cleric' &&
+        (criticalVoid || bot.hp <= 6 || (bot.combatTimer > 1.5 && nearestEnemyDist < 150))
       ) {
         input.abilityPressed = true;
-        input.aimX = criticalVoid ? bot.x : nearestEnemy.x;
-        input.aimY = criticalVoid ? bot.y - 120 : nearestEnemy.y;
+      } else if (bot.character === 'knight' && nearestEnemyDist < 160) {
+        input.abilityPressed = true;
+      } else if (
+        bot.character === 'merchant' &&
+        bot.shards >= 2 &&
+        nearestEnemyDist > 90 &&
+        nearestEnemyDist < 360 &&
+        Math.random() < 0.14
+      ) {
+        input.abilityPressed = true;
+        input.aimX = nearestEnemy.x + nearestEnemy.vx * 0.15;
+        input.aimY = nearestEnemy.y;
         input.hasAim = true;
+      } else if (
+        bot.character === 'scout' &&
+        bot.combatTimer <= 0 &&
+        nearestEnemyDist > 140 &&
+        nearestEnemyDist < 380 &&
+        Math.random() < 0.08
+      ) {
+        input.abilityPressed = true;
       }
     }
+  }
 
-    if (!input.punchPressed && bot.punchCd <= 0 && bot.shards < RUNE_SPIN_COST) {
-      const checkGx = Math.floor((bot.x + dir * 32) / TILE_SIZE);
-      const checkGy = Math.floor(bot.y / TILE_SIZE);
-      const adj = state.blocks[blockKey(checkGx, checkGy)];
-      if (adj && adj.type === 'crystal') {
-        input.punchPressed = true;
-        input.aimX = checkGx * TILE_SIZE + 16;
-        input.aimY = checkGy * TILE_SIZE + 16;
-        input.hasAim = true;
-      }
+  if (!input.punchPressed && bot.punchCd <= 0 && bot.shards < RUNE_SPIN_COST) {
+    const checkGx = Math.floor((bot.x + dir * 32) / TILE_SIZE);
+    const checkGy = Math.floor(bot.y / TILE_SIZE);
+    const adj = state.blocks[blockKey(checkGx, checkGy)];
+    if (adj && adj.type === 'crystal') {
+      input.punchPressed = true;
+      input.aimX = checkGx * TILE_SIZE + 16;
+      input.aimY = checkGy * TILE_SIZE + 16;
+      input.hasAim = true;
     }
   }
 

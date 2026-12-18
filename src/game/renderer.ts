@@ -4,9 +4,14 @@ import type {
   PlayerInput,
   PlayerState,
 } from './types.ts';
-import { RUNE_SPIN_COST, TILE_SIZE } from './constants.ts';
-import { getBuildPreviewTile } from './engine.ts';
-import { RUNES } from './runes.ts';
+import {
+  BUILD_REACH,
+  PUNCH_RANGE,
+  RUNE_SPIN_COST,
+  TILE_SIZE,
+} from './constants.ts';
+import { getBuildPreviewTile, isPvpProtected } from './engine.ts';
+import { countRune, RUNES } from './runes.ts';
 import { soundEngine } from '../lib/audio.ts';
 
 interface Particle {
@@ -104,12 +109,25 @@ export function consumeStateEvents(fx: RenderFx, state: GameState): void {
       fx.rings.push({
         x: ev.x,
         y: ev.y,
-        maxRadius: 34,
+        maxRadius: 40,
         color: ev.color || '#FDE68A',
         ttl: 0.18,
         maxTtl: 0.18,
       });
       fx.shake = Math.max(fx.shake, 3);
+    } else if (ev.type === 'shard_throw') {
+      spawnBurst(fx, ev.x, ev.y, '#22D3EE', 9, 190, 5);
+    } else if (ev.type === 'void_bounce') {
+      spawnBurst(fx, ev.x, ev.y, ev.color || '#A855F7', 16, 260, 6);
+      fx.rings.push({
+        x: ev.x,
+        y: ev.y,
+        maxRadius: 82,
+        color: ev.color || '#A855F7',
+        ttl: 0.34,
+        maxTtl: 0.34,
+      });
+      fx.shake = Math.max(fx.shake, 6);
     } else if (ev.type === 'block_place') {
       spawnBurst(fx, ev.x, ev.y, ev.color || '#94A3B8', 5, 85, 4);
     } else if (ev.type === 'block_break') {
@@ -127,7 +145,12 @@ export function consumeStateEvents(fx: RenderFx, state: GameState): void {
         maxTtl: 0.28,
       });
       fx.shake = Math.max(fx.shake, 9);
-    } else if (ev.type === 'heal' || ev.type === 'pickup' || ev.type === 'rune_spin' || ev.type === 'revive') {
+    } else if (
+      ev.type === 'heal' ||
+      ev.type === 'pickup' ||
+      ev.type === 'rune_spin' ||
+      ev.type === 'revive'
+    ) {
       spawnBurst(fx, ev.x, ev.y, ev.color || '#34D399', ev.type === 'rune_spin' ? 16 : 9, 170, 5);
       if (ev.type === 'rune_spin' || ev.type === 'revive') {
         fx.rings.push({
@@ -238,7 +261,6 @@ function drawFacetedBlock(ctx: CanvasRenderingContext2D, tile: BlockTile): void 
     topCap = tile.color || '#F59E0B';
   }
 
-  // Two-triangle low-poly face shading
   drawPolygon(
     ctx,
     [
@@ -288,15 +310,15 @@ function drawFacetedBlock(ctx: CanvasRenderingContext2D, tile: BlockTile): void 
   ctx.lineWidth = 1.25;
   ctx.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1);
 
-  // Damage cracks
-  if (tile.hp < tile.maxHp) {
+  const ratio = tile.hp / Math.max(1, tile.maxHp);
+  if (ratio < 0.85) {
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(x + 6, y + 5);
     ctx.lineTo(x + 15, y + 16);
     ctx.lineTo(x + 11, y + 26);
-    if (tile.hp <= 1) {
+    if (ratio <= 0.45) {
       ctx.moveTo(x + 25, y + 7);
       ctx.lineTo(x + 15, y + 16);
       ctx.lineTo(x + 26, y + 24);
@@ -307,41 +329,121 @@ function drawFacetedBlock(ctx: CanvasRenderingContext2D, tile: BlockTile): void 
 
 function drawLowPolyPlayer(
   ctx: CanvasRenderingContext2D,
+  state: GameState,
   p: PlayerState,
   isLocal: boolean,
   time: number
 ): void {
   if (!p.alive) return;
 
+  // Invisible Scout is completely hidden to enemies
+  const isInvisible = p.invisTimer > 0;
+  if (isInvisible && !isLocal) {
+    return;
+  }
+
+  // Draw punch reach arc animation when swinging
+  if (p.punchAnim > 0) {
+    const hasTempest = countRune(p.runes, 'tempest_fist') > 0;
+    const reach = hasTempest ? PUNCH_RANGE + 32 : PUNCH_RANGE;
+    const ang = Math.atan2(p.punchAimY, p.punchAimX);
+    const prog = 1 - p.punchAnim / 0.22;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.15, (1 - prog) * 0.75);
+    ctx.strokeStyle = hasTempest ? '#00E5FF' : p.knightBuffTimer > 0 ? '#60A5FA' : '#FFB000';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, reach - 4, ang - 0.72, ang + 0.72);
+    ctx.stroke();
+    ctx.fillStyle = hasTempest
+      ? 'rgba(0, 229, 255, 0.14)'
+      : p.knightBuffTimer > 0
+        ? 'rgba(96, 165, 250, 0.16)'
+        : 'rgba(255, 176, 0, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.arc(p.x, p.y, reach, ang - 0.72, ang + 0.72);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // PvP 5s Grace protective halo
+  if (isPvpProtected(state)) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.5)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 26, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Cleric 5s Invulnerability Sanctuary Ward Dome
+  if (p.invulnTimer > 0) {
+    ctx.save();
+    const pulse = 28 + Math.sin(time * 9) * 2.5;
+    ctx.fillStyle = 'rgba(255, 176, 0, 0.18)';
+    ctx.strokeStyle = '#FFB000';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 2, pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Knight 7s Iron Surge Knockback Aura
+  if (p.knightBuffTimer > 0) {
+    ctx.save();
+    ctx.strokeStyle = '#60A5FA';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 26 + Math.sin(time * 12) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.save();
+  if (isInvisible) {
+    ctx.globalAlpha = 0.34;
+  }
   ctx.translate(p.x, p.y);
 
   const bob = p.onGround && Math.abs(p.vx) > 20 ? Math.sin(time * 16) * 2 : 0;
-  const scaleY = p.onGround ? 1 : p.vy < 0 ? 1.08 : 0.94;
+  const scaleY = p.onGround ? 1 : p.vy < 0 ? 1.07 : 0.94;
   const scaleX = 1 / scaleY;
   ctx.scale(p.facing * scaleX, scaleY);
 
   const flash = p.hitFlash > 0;
-  const outline = '#0F172A';
+  const outline = '#0B0D14';
 
-  // Cape / Cloak behind torso for Scout & Merchant & Cleric
-  if (p.character === 'scout' || p.character === 'merchant') {
-    const wave = Math.sin(time * 10 + p.x * 0.05) * 3;
+  // Flowing cloak / scarf behind torso
+  if (p.character === 'scout' || p.character === 'merchant' || p.character === 'cleric') {
+    const wave = Math.sin(time * 10 + p.x * 0.05) * 3.2;
+    const capeColor =
+      p.character === 'scout'
+        ? '#991B1B'
+        : p.character === 'merchant'
+          ? '#047857'
+          : '#E2E8F0';
     drawPolygon(
       ctx,
       [
-        [-6, -8],
-        [-18, 12 + wave],
-        [-7, 14],
+        [-5, -9 + bob],
+        [-19, 10 + wave],
+        [-12, 14 + wave * 0.4],
+        [-6, 12],
       ],
-      flash ? '#FFFFFF' : p.character === 'scout' ? '#991B1B' : '#047857',
+      flash ? '#FFFFFF' : capeColor,
       outline,
-      1.3
+      1.5
     );
   }
 
-  // Legs
-  const stride = p.onGround && Math.abs(p.vx) > 20 ? Math.sin(time * 16) * 5 : 0;
+  // Articulated Legs & Boots
+  const stride = p.onGround && Math.abs(p.vx) > 20 ? Math.sin(time * 16) * 5.5 : 0;
   drawPolygon(
     ctx,
     [
@@ -352,7 +454,7 @@ function drawLowPolyPlayer(
     ],
     flash ? '#FFFFFF' : '#334155',
     outline,
-    1.2
+    1.4
   );
   drawPolygon(
     ctx,
@@ -364,195 +466,313 @@ function drawLowPolyPlayer(
     ],
     flash ? '#FFFFFF' : '#1E293B',
     outline,
-    1.2
+    1.4
   );
+  // Boot accent cuffs
+  const bootColor =
+    p.character === 'scout'
+      ? '#EF4444'
+      : p.character === 'knight'
+        ? '#64748B'
+        : p.character === 'merchant'
+          ? '#78350F'
+          : '#475569';
+  ctx.fillStyle = flash ? '#FFFFFF' : bootColor;
+  ctx.fillRect(-8 + stride, 15, 6, 4);
+  ctx.fillRect(2 - stride, 15, 6, 4);
 
-  // Faceted Torso
+  // Back Arm / Class Gear
+  if (p.character === 'cleric') {
+    // Golden Sun Mace held at side
+    drawPolygon(
+      ctx,
+      [
+        [-12, -16 + bob],
+        [-9, -16 + bob],
+        [-9, 8 + bob],
+        [-12, 8 + bob],
+      ],
+      '#94A3B8',
+      outline,
+      1.2
+    );
+    drawPolygon(
+      ctx,
+      [
+        [-14, -22 + bob],
+        [-7, -22 + bob],
+        [-7, -15 + bob],
+        [-14, -15 + bob],
+      ],
+      '#FFB000',
+      outline,
+      1.3
+    );
+  } else if (p.character === 'knight') {
+    // Broadsword on back/hip
+    drawPolygon(
+      ctx,
+      [
+        [-14, -18 + bob],
+        [-10, -21 + bob],
+        [-6, -4 + bob],
+        [-10, -2 + bob],
+      ],
+      '#E2E8F0',
+      outline,
+      1.3
+    );
+  }
+
+  // Faceted Torso with Shoulder Trim
   drawPolygon(
     ctx,
     [
-      [-10, -8 + bob],
-      [10, -8 + bob],
+      [-10, -9 + bob],
+      [10, -9 + bob],
       [8, 10 + bob],
       [-8, 10 + bob],
     ],
     flash ? '#FFFFFF' : p.color,
     outline,
-    1.5
+    1.7
   );
-  // Torso shadow facet
+  // Shadow facet
   drawPolygon(
     ctx,
     [
-      [0, -8 + bob],
-      [10, -8 + bob],
+      [0, -9 + bob],
+      [10, -9 + bob],
       [8, 10 + bob],
       [0, 10 + bob],
     ],
-    flash ? '#FFFFFF' : 'rgba(15, 23, 42, 0.16)'
+    flash ? '#FFFFFF' : 'rgba(11, 13, 20, 0.18)'
   );
 
-  // Class Chest/Belt Accent
+  // Chest / Belt Crest
   drawPolygon(
     ctx,
     [
-      [-8, 1 + bob],
-      [8, 1 + bob],
-      [7, 6 + bob],
-      [-7, 6 + bob],
+      [-8, 0 + bob],
+      [8, 0 + bob],
+      [7, 5 + bob],
+      [-7, 5 + bob],
     ],
-    flash ? '#FFFFFF' : p.accentColor
+    flash ? '#FFFFFF' : p.accentColor,
+    outline,
+    1.0
   );
 
-  // Faceted Head / Helm / Hood
+  // Head / Helm / Hood
   drawPolygon(
     ctx,
     [
-      [-8, -21 + bob],
-      [8, -21 + bob],
+      [-8, -22 + bob],
+      [8, -22 + bob],
       [9, -10 + bob],
       [-9, -10 + bob],
     ],
     flash ? '#FFFFFF' : p.character === 'knight' ? '#60A5FA' : '#FDE68A',
     outline,
-    1.5
+    1.7
   );
 
+  // Eyes for unmasked classes
+  if (p.character !== 'knight') {
+    ctx.fillStyle = outline;
+    ctx.fillRect(1, -17 + bob, 2.5, 3);
+    ctx.fillRect(5, -17 + bob, 2.5, 3);
+  }
+
   if (p.character === 'cleric') {
-    // Floating amber halo
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.ellipse(0, -27 + bob, 9, 3, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (p.character === 'knight') {
-    // Visor slit & crest
+    // Cleric hood trim + floating golden halo
     drawPolygon(
       ctx,
       [
-        [-3, -27 + bob],
-        [4, -27 + bob],
-        [2, -21 + bob],
-        [-2, -21 + bob],
+        [-9, -22 + bob],
+        [9, -22 + bob],
+        [8, -18 + bob],
+        [-9, -18 + bob],
       ],
-      '#1D4ED8',
+      '#E2E8F0',
       outline,
       1.2
     );
-    ctx.fillStyle = '#0F172A';
-    ctx.fillRect(1, -17 + bob, 7, 3);
-    // Broad Kite Shield on off-hand
+    ctx.strokeStyle = '#FFB000';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, -28 + bob, 10, 3.2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (p.character === 'knight') {
+    // Cyan crest + glowing visor + kite shield
     drawPolygon(
       ctx,
       [
-        [-13, -6 + bob],
-        [-5, -6 + bob],
-        [-5, 6 + bob],
-        [-9, 11 + bob],
-        [-13, 6 + bob],
+        [-4, -29 + bob],
+        [5, -29 + bob],
+        [3, -22 + bob],
+        [-2, -22 + bob],
       ],
-      '#93C5FD',
+      '#00E5FF',
       outline,
       1.3
     );
+    ctx.fillStyle = outline;
+    ctx.fillRect(0, -18 + bob, 8, 3.5);
+    ctx.fillStyle = '#00E5FF';
+    ctx.fillRect(3, -17 + bob, 4, 1.5);
+
+    // Kite Shield
+    drawPolygon(
+      ctx,
+      [
+        [-14, -7 + bob],
+        [-5, -7 + bob],
+        [-5, 6 + bob],
+        [-9.5, 11 + bob],
+        [-14, 6 + bob],
+      ],
+      '#93C5FD',
+      outline,
+      1.5
+    );
+    ctx.fillStyle = '#1D4ED8';
+    ctx.fillRect(-12, -4 + bob, 5, 8);
   } else if (p.character === 'merchant') {
-    // Brass goggles
+    // Feathered Emerald Cap + Brass Cyan Goggles
+    drawPolygon(
+      ctx,
+      [
+        [-11, -19 + bob],
+        [11, -19 + bob],
+        [9, -25 + bob],
+        [-9, -25 + bob],
+      ],
+      '#10B981',
+      outline,
+      1.4
+    );
     ctx.fillStyle = '#B45309';
-    ctx.fillRect(-6, -19 + bob, 14, 4);
-    ctx.fillStyle = '#38BDF8';
+    ctx.fillRect(-5, -19 + bob, 13, 4);
+    ctx.fillStyle = '#00E5FF';
     ctx.fillRect(2, -19 + bob, 5, 3);
   } else if (p.character === 'scout') {
-    // Crimson hood + feather
+    // Crimson Cowl + White Plume
     drawPolygon(
       ctx,
       [
         [-10, -10 + bob],
-        [-8, -23 + bob],
+        [-9, -23 + bob],
         [8, -22 + bob],
-        [10, -16 + bob],
-        [-2, -15 + bob],
+        [10, -17 + bob],
+        [-1, -16 + bob],
       ],
       '#DC2626',
       outline,
-      1.3
+      1.4
     );
     drawPolygon(
       ctx,
       [
-        [-6, -22 + bob],
-        [-14, -28 + bob],
+        [-6, -23 + bob],
+        [-15, -29 + bob],
         [-9, -19 + bob],
       ],
       '#F8FAFC',
       outline,
-      1
+      1.2
     );
   }
 
-  // Punching arm
-  const punchOffset = p.punchAnim > 0 ? Math.sin((p.punchAnim / 0.2) * Math.PI) * 18 : 0;
+  // Front Punching Arm / Gauntlet
+  const punchOffset = p.punchAnim > 0 ? Math.sin((p.punchAnim / 0.22) * Math.PI) * 20 : 0;
   drawPolygon(
     ctx,
     [
       [4 + punchOffset, -5 + bob],
-      [14 + punchOffset, -5 + bob],
-      [14 + punchOffset, 2 + bob],
+      [15 + punchOffset, -5 + bob],
+      [15 + punchOffset, 2 + bob],
       [4 + punchOffset, 2 + bob],
     ],
     flash ? '#FFFFFF' : p.accentColor,
     outline,
-    1.3
+    1.5
   );
 
   ctx.restore();
 
-  // Overhead Nameplate & HP Bar (unflipped)
+  // Overhead Nameplate & Clearer HP Bar (unflipped)
   ctx.save();
-  ctx.translate(p.x, p.y - 38);
+  if (isInvisible) {
+    ctx.globalAlpha = 0.65;
+  }
+  ctx.translate(p.x, p.y - 40);
 
   if (isLocal) {
     drawPolygon(
       ctx,
       [
-        [-5, -18],
-        [5, -18],
-        [0, -12],
+        [-5, -20],
+        [5, -20],
+        [0, -14],
       ],
-      '#F59E0B'
+      '#FFB000'
     );
   }
 
-  ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(11, 18, 33, 0.78)';
-  const nameW = Math.max(46, ctx.measureText(p.name).width + 12);
-  ctx.fillRect(-nameW / 2, -11, nameW, 14);
-  ctx.fillStyle = isLocal ? '#FDE68A' : '#F1F5F9';
-  ctx.fillText(p.name, 0, -1);
-
-  // HP Bar
-  const barW = 42;
-  const barH = 5;
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-  ctx.fillRect(-barW / 2 - 1, 5, barW + 2, barH + 2);
-  const ratio = Math.max(0, Math.min(1, p.hp / p.maxHp));
-  ctx.fillStyle = ratio > 0.45 ? '#10B981' : ratio > 0.22 ? '#F59E0B' : '#EF4444';
-  ctx.fillRect(-barW / 2, 6, barW * ratio, barH);
-
-  // Armor pips
-  if (p.armor > 0) {
-    for (let i = 0; i < Math.min(p.armor, 6); i++) {
-      ctx.fillStyle = '#93C5FD';
-      ctx.fillRect(-barW / 2 + i * 7, 13, 5, 3);
-    }
+  // Active status text above name
+  if (p.invulnTimer > 0) {
+    ctx.font = '700 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFB000';
+    ctx.fillText(`SANCTUARY ${p.invulnTimer.toFixed(1)}s`, 0, -24);
+  } else if (p.knightBuffTimer > 0) {
+    ctx.font = '700 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#60A5FA';
+    ctx.fillText(`IRON SURGE ${p.knightBuffTimer.toFixed(1)}s`, 0, -24);
+  } else if (p.invisTimer > 0) {
+    ctx.font = '700 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FCA5A5';
+    ctx.fillText(`CLOAKED ${p.invisTimer.toFixed(1)}s`, 0, -24);
   }
 
-  // Active Rune Spin callout
+  ctx.font = '700 11px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(11, 13, 20, 0.88)';
+  const hpLabel = Number.isInteger(p.hp) ? `${p.hp}` : p.hp.toFixed(1);
+  const labelText = `${p.name} ${hpLabel}`;
+  const nameW = Math.max(54, ctx.measureText(labelText).width + 12);
+  ctx.fillRect(-nameW / 2, -13, nameW, 15);
+  ctx.fillStyle = isLocal ? '#FFB000' : '#F4F1DE';
+  ctx.fillText(labelText, 0, -2);
+
+  // Crisp HP Bar
+  const barW = 48;
+  const barH = 6;
+  ctx.fillStyle = '#0B0D14';
+  ctx.fillRect(-barW / 2 - 1, 4, barW + 2, barH + 2);
+  const ratio = Math.max(0, Math.min(1, p.hp / p.maxHp));
+  ctx.fillStyle = ratio > 0.45 ? '#00E676' : ratio > 0.22 ? '#FFB000' : '#FF3D5A';
+  ctx.fillRect(-barW / 2, 5, barW * ratio, barH);
+
+  // Armor pips or Cleric Void Grace indicator
+  if (p.armor > 0) {
+    for (let i = 0; i < Math.min(Math.ceil(p.armor), 6); i++) {
+      ctx.fillStyle = '#00E5FF';
+      ctx.fillRect(-barW / 2 + i * 8, 13, 6, 3);
+    }
+  } else if (p.character === 'cleric' && p.voidTouches === 0) {
+    ctx.fillStyle = '#FFB000';
+    ctx.fillRect(-barW / 2, 13, 14, 3);
+  }
+
   if (p.activeSpin) {
     const def = RUNES[p.activeSpin.runeId];
-    ctx.font = '700 11px "Bricolage Grotesque", sans-serif';
+    ctx.font = '700 11px "IBM Plex Mono", monospace';
     ctx.fillStyle = def.color;
-    ctx.fillText(`✦ ${def.name}`, 0, -24);
+    ctx.fillText(`+ ${def.name}`, 0, -34);
   }
 
   ctx.restore();
@@ -595,9 +815,9 @@ export function renderGameCanvas(
   // Sky gradient shifts slightly cooler with altitude
   const altFactor = Math.max(0, Math.min(1, -fx.camY / 1600));
   const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-  skyGrad.addColorStop(0, altFactor > 0.5 ? '#0B132B' : '#102542');
-  skyGrad.addColorStop(0.6, altFactor > 0.5 ? '#1C2541' : '#1E4E79');
-  skyGrad.addColorStop(1, '#2D6A9F');
+  skyGrad.addColorStop(0, altFactor > 0.5 ? '#0B0D14' : '#0E1729');
+  skyGrad.addColorStop(0.6, altFactor > 0.5 ? '#161E33' : '#18375A');
+  skyGrad.addColorStop(1, '#255582');
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -616,7 +836,7 @@ export function renderGameCanvas(
         [cx + 72, cy + 6],
         [cx + 30, cy + 20],
       ],
-      'rgba(226, 232, 240, 0.11)'
+      'rgba(226, 232, 240, 0.09)'
     );
     drawPolygon(
       ctx,
@@ -640,7 +860,6 @@ export function renderGameCanvas(
     const depleted = shrine.spinsUsed >= shrine.maxSpins;
     const ready = !depleted && shrine.cooldown <= 0;
 
-    // Pedestal
     drawPolygon(
       ctx,
       [
@@ -654,7 +873,6 @@ export function renderGameCanvas(
       1.5
     );
 
-    // Floating octahedron crystal
     const floatY = shrine.y - 32 + Math.sin(fx.time * 3.4 + shrine.x) * 4;
     const crystalColor = depleted ? '#475569' : ready ? '#22D3EE' : '#94A3B8';
     drawPolygon(
@@ -677,7 +895,6 @@ export function renderGameCanvas(
       ctx.stroke();
     }
 
-    // Prompt if local player is close
     if (localPlayer && localPlayer.alive && !depleted) {
       const dist = Math.hypot(shrine.x - localPlayer.x, shrine.y - 16 - localPlayer.y);
       if (dist <= 78) {
@@ -715,19 +932,76 @@ export function renderGameCanvas(
     drawFacetedBlock(ctx, tile);
   }
 
-  // Build Ghost Preview for Local Player
-  if (localPlayer && localPlayer.alive && localPlayer.blocks > 0 && state.phase === 'FIGHTING') {
-    const preview = getBuildPreviewTile(state, localPlayer, localInput);
-    const gx = preview.gx * TILE_SIZE;
-    const gy = preview.gy * TILE_SIZE;
+  // Visual Indicators for Local Player: Max Build Distance + Punch Range Visibility
+  if (localPlayer && localPlayer.alive && state.phase === 'FIGHTING') {
+    // 1. Punch Range Sector Indicator (matches jump height = 112px, or 144px w/ Tempest Fist)
+    const hasTempest = countRune(localPlayer.runes, 'tempest_fist') > 0;
+    const punchReach = hasTempest ? PUNCH_RANGE + 32 : PUNCH_RANGE;
+    let aimDx = localPlayer.facing;
+    let aimDy = -0.15;
+    if (localInput.hasAim) {
+      const dx = localInput.aimX - localPlayer.x;
+      const dy = localInput.aimY - localPlayer.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 4) {
+        aimDx = dx / len;
+        aimDy = dy / len;
+      }
+    } else if (localInput.up) {
+      aimDx = localPlayer.facing * 0.7;
+      aimDy = -0.7;
+    }
+    const aimAngle = Math.atan2(aimDy, aimDx);
+
     ctx.save();
-    ctx.fillStyle = preview.valid ? 'rgba(245, 158, 11, 0.24)' : 'rgba(239, 68, 68, 0.2)';
-    ctx.strokeStyle = preview.valid ? 'rgba(251, 191, 36, 0.85)' : 'rgba(248, 113, 113, 0.6)';
-    ctx.lineWidth = 1.8;
-    ctx.setLineDash([4, 3]);
-    ctx.fillRect(gx, gy, TILE_SIZE, TILE_SIZE);
-    ctx.strokeRect(gx + 1, gy + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+    ctx.strokeStyle =
+      localPlayer.punchCd <= 0 ? 'rgba(0, 229, 255, 0.38)' : 'rgba(148, 163, 184, 0.18)';
+    ctx.fillStyle =
+      localPlayer.punchCd <= 0 ? 'rgba(0, 229, 255, 0.05)' : 'rgba(148, 163, 184, 0.03)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(localPlayer.x, localPlayer.y);
+    ctx.arc(localPlayer.x, localPlayer.y, punchReach, aimAngle - 0.65, aimAngle + 0.65);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
     ctx.restore();
+
+    // 2. Maximum Building Distance Circle + Target Tile Preview
+    if (localPlayer.blocks > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 176, 0, 0.28)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.arc(localPlayer.x, localPlayer.y, BUILD_REACH, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      const preview = getBuildPreviewTile(state, localPlayer, localInput);
+      const gx = preview.gx * TILE_SIZE;
+      const gy = preview.gy * TILE_SIZE;
+      const outOfRange =
+        localInput.hasAim &&
+        Math.hypot(localInput.aimX - localPlayer.x, localInput.aimY - localPlayer.y) > BUILD_REACH;
+
+      ctx.save();
+      ctx.fillStyle = preview.valid ? 'rgba(255, 176, 0, 0.24)' : 'rgba(255, 61, 90, 0.22)';
+      ctx.strokeStyle = preview.valid ? '#FFB000' : '#FF3D5A';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 3]);
+      ctx.fillRect(gx, gy, TILE_SIZE, TILE_SIZE);
+      ctx.strokeRect(gx + 1, gy + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+
+      if (outOfRange) {
+        ctx.font = '700 10px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FFB000';
+        ctx.fillText('MAX RANGE', gx + TILE_SIZE / 2, gy - 6);
+      }
+      ctx.restore();
+    }
   }
 
   // Draw Drops
@@ -770,6 +1044,36 @@ export function renderGameCanvas(
     }
   }
 
+  // Draw Shard Projectiles (Merchant)
+  for (const pr of state.projectiles) {
+    ctx.save();
+    ctx.translate(pr.x, pr.y);
+    ctx.rotate(fx.time * 16);
+    drawPolygon(
+      ctx,
+      [
+        [0, -10],
+        [8, 0],
+        [0, 10],
+        [-8, 0],
+      ],
+      '#00E5FF',
+      '#FFB000',
+      1.8
+    );
+    drawPolygon(
+      ctx,
+      [
+        [0, -5],
+        [4, 0],
+        [0, 5],
+        [-4, 0],
+      ],
+      '#FFFFFF'
+    );
+    ctx.restore();
+  }
+
   // Draw Bombs
   for (const b of state.bombs) {
     const pulse = b.fuse < 0.45 && Math.floor(b.fuse * 20) % 2 === 0;
@@ -803,7 +1107,7 @@ export function renderGameCanvas(
 
   // Draw Players
   for (const p of state.players) {
-    drawLowPolyPlayer(ctx, p, p.id === localPlayerId, fx.time);
+    drawLowPolyPlayer(ctx, state, p, p.id === localPlayerId, fx.time);
   }
 
   // Draw Shock Rings & Particles
@@ -839,9 +1143,9 @@ export function renderGameCanvas(
   for (const t of fx.texts) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, t.ttl / 0.45));
-    ctx.font = '700 13px "Bricolage Grotesque", sans-serif';
+    ctx.font = '700 13px "IBM Plex Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#0B1221';
+    ctx.fillStyle = '#0B0D14';
     ctx.fillText(t.text, t.x + 1, t.y + 1);
     ctx.fillStyle = t.color;
     ctx.fillText(t.text, t.x, t.y);
@@ -853,13 +1157,15 @@ export function renderGameCanvas(
   const voidRight = fx.camX + width;
   const voidGrad = ctx.createLinearGradient(0, state.voidY - 70, 0, state.voidY + 180);
   voidGrad.addColorStop(0, 'rgba(139, 92, 246, 0)');
-  voidGrad.addColorStop(0.32, state.voidActive ? 'rgba(124, 58, 237, 0.52)' : 'rgba(109, 40, 217, 0.25)');
+  voidGrad.addColorStop(
+    0.32,
+    state.voidActive ? 'rgba(124, 58, 237, 0.52)' : 'rgba(109, 40, 217, 0.25)'
+  );
   voidGrad.addColorStop(0.45, '#4C1D95');
   voidGrad.addColorStop(1, '#090514');
   ctx.fillStyle = voidGrad;
   ctx.fillRect(voidLeft, state.voidY - 70, voidRight - voidLeft, height + 600);
 
-  // Jagged low-poly void spikes along surface
   ctx.beginPath();
   ctx.moveTo(voidLeft, state.voidY + 40);
   const step = 44;
@@ -894,7 +1200,10 @@ export function renderGameCanvas(
 
   // Bottom Void Proximity Vignette
   if (localPlayer && localPlayer.alive && state.voidY - localPlayer.y < 230) {
-    const intensity = Math.max(0, Math.min(0.45, (230 - (state.voidY - localPlayer.y)) / 230 * 0.45));
+    const intensity = Math.max(
+      0,
+      Math.min(0.45, ((230 - (state.voidY - localPlayer.y)) / 230) * 0.45)
+    );
     const vig = ctx.createLinearGradient(0, height - 120, 0, height);
     vig.addColorStop(0, 'rgba(124, 58, 237, 0)');
     vig.addColorStop(1, `rgba(124, 58, 237, ${intensity})`);
