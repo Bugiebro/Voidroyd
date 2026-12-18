@@ -1,0 +1,6 @@
+{
+  "name": "Voidroyd",
+  "description": "A retro 2D floating-island platformer fighter with destructible block building, CS-style rune spins, rising void hazards, smart bots, and 5-digit room multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

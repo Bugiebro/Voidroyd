@@ -1,0 +1,71 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Canonical global player match statistics and rankings for Skyforge Brawl.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public player display name shown on the leaderboard.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "favoriteClass": {
+          "type": "string",
+          "description": "Most played or selected character class.",
+          "enum": ["cleric", "knight", "merchant", "scout"]
+        },
+        "matchesWon": {
+          "type": "integer",
+          "description": "Total 5-round matches won."
+        },
+        "matchesPlayed": {
+          "type": "integer",
+          "description": "Total matches completed."
+        },
+        "roundsWon": {
+          "type": "integer",
+          "description": "Total individual rounds won."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total opponent knockouts."
+        },
+        "deaths": {
+          "type": "integer",
+          "description": "Total deaths."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last recorded match."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "favoriteClass",
+        "matchesWon",
+        "matchesPlayed",
+        "roundsWon",
+        "kills",
+        "deaths",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Per-user global leaderboard statistics keyed by Firebase Auth UID."
+    }
+  }
+}
