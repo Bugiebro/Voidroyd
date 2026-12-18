@@ -91,6 +91,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const matchReportedRef = useRef(false);
 
   const downKeysRef = useRef<Set<string>>(new Set());
+  const shiftDownRef = useRef(false);
+  const mouseScreenRef = useRef({ sx: 0, sy: 0, active: false });
+  const lastHudPhaseRef = useRef<string | null>(null);
   const inputStateRef = useRef<PlayerInput>(createEmptyInput());
   const pendingEdgesRef = useRef({
     jumpPressed: false,
@@ -123,6 +126,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const resetHeldInputs = () => {
     downKeysRef.current.clear();
+    shiftDownRef.current = false;
     inputStateRef.current.left = false;
     inputStateRef.current.right = false;
     inputStateRef.current.up = false;
@@ -245,7 +249,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
       inp.right = keys.has('KeyD') || keys.has('ArrowRight');
       inp.up = keys.has('KeyW') || keys.has('ArrowUp');
       inp.down = keys.has('KeyS') || keys.has('ArrowDown');
-      inp.bombHeld = keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyG');
+      inp.bombHeld =
+        shiftDownRef.current ||
+        keys.has('ShiftLeft') ||
+        keys.has('ShiftRight') ||
+        keys.has('KeyG');
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -257,9 +265,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
         return;
       }
 
+      const isShiftKey =
+        e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift';
+      if (isShiftKey || e.shiftKey) {
+        shiftDownRef.current = true;
+      }
+
       const keys = downKeysRef.current;
       const firstPress = !keys.has(e.code);
-      keys.add(e.code);
+      if (e.code) keys.add(e.code);
       updateHeldDirections();
 
       if (!firstPress) return;
@@ -283,7 +297,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       const wasBomb = inputStateRef.current.bombHeld;
-      downKeysRef.current.delete(e.code);
+      if (e.code) downKeysRef.current.delete(e.code);
+      if (!e.shiftKey) {
+        shiftDownRef.current = false;
+        downKeysRef.current.delete('ShiftLeft');
+        downKeysRef.current.delete('ShiftRight');
+      }
       updateHeldDirections();
       if (wasBomb && !inputStateRef.current.bombHeld) {
         // Ensures even an ultra-fast tap between frames throws cleanly
@@ -327,6 +346,16 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
       const canvas = canvasRef.current;
       const fx = fxRef.current;
+
+      // Keep world aim synced with live camera even when mouse rests over canvas
+      if (canvas && mouseScreenRef.current.active) {
+        const rect = canvas.getBoundingClientRect();
+        inputStateRef.current.aimX = mouseScreenRef.current.sx - rect.width / 2 + fx.camX;
+        inputStateRef.current.aimY = mouseScreenRef.current.sy - rect.height / 2 + fx.camY;
+        inputStateRef.current.hasAim = true;
+      } else {
+        inputStateRef.current.hasAim = false;
+      }
 
       const frameInput: PlayerInput = {
         ...inputStateRef.current,
@@ -411,8 +440,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
 
         hudSyncAccum += dt;
-        if (hudSyncAccum >= 0.08 || gs.phase !== hudState?.phase) {
+        if (hudSyncAccum >= 0.065 || gs.phase !== lastHudPhaseRef.current) {
           hudSyncAccum = 0;
+          lastHudPhaseRef.current = gs.phase;
           setHudState({ ...gs });
         }
       } else if (mode === 'pvp') {
@@ -495,9 +525,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const fx = fxRef.current;
+    mouseScreenRef.current = { sx, sy, active: true };
     inputStateRef.current.aimX = sx - rect.width / 2 + fx.camX;
     inputStateRef.current.aimY = sy - rect.height / 2 + fx.camY;
     inputStateRef.current.hasAim = true;
+  };
+
+  const handleMouseLeave = () => {
+    mouseScreenRef.current.active = false;
+    inputStateRef.current.hasAim = false;
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -587,6 +623,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       <canvas
         ref={canvasRef}
         onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
         onMouseDown={handleMouseDown}
         onContextMenu={(e) => e.preventDefault()}
         className="w-full h-full block cursor-crosshair"

@@ -1135,18 +1135,18 @@ export function stepGameState(
         p.bombCharge = 0;
       } else if (!p.isBot && input.bombHeld) {
         p.bombCharging = true;
-        p.bombCharge = Math.min(1, p.bombCharge + clampedDt / 0.95);
+        p.bombCharge = Math.min(1, p.bombCharge + clampedDt / 0.85);
       } else if ((p.bombCharging && !input.bombHeld) || input.bombPressed) {
-        const charge = p.bombCharging ? p.bombCharge : p.isBot ? 0.45 : 0.15;
+        const charge = p.bombCharging ? p.bombCharge : p.isBot ? 0.4 : 0.1;
         p.bombCharging = false;
         p.bombCharge = 0;
         p.invisTimer = 0;
         const fuseStacks = countRune(p.runes, 'demolition_fuse');
         p.bombCd = BOMB_COOLDOWN * (fuseStacks > 0 ? Math.pow(0.7, fuseStacks) : 1);
         const { ax, ay } = computeAimUnit(p, input);
-        const speed = 260 + charge * 560;
-        const lift = 120 + charge * 170;
-        const throwVy = ay > 0.2 ? ay * speed : Math.min(-90, ay * speed - lift);
+        const speed = 210 + charge * 670;
+        const lift = 140 + charge * 180;
+        const throwVy = ay > 0.25 ? ay * speed : Math.min(-90, ay * speed - lift);
         state.bombs.push({
           id: nextUid('bomb'),
           ownerId: p.id,
@@ -1154,7 +1154,7 @@ export function stepGameState(
           y: p.y - 6,
           vx: ax * speed + p.vx * 0.2,
           vy: throwVy,
-          fuse: 1.25 + charge * 0.35,
+          fuse: 1.25 + charge * 0.55,
           radius: 90 + fuseStacks * 26,
           damage: 2 + fuseStacks,
           knockbackMult: p.knightBuffTimer > 0 ? 1.5 : 1.0,
@@ -1359,7 +1359,7 @@ export function stepGameState(
             } else if (b.vx < 0) {
               b.x = (gx + 1) * TILE_SIZE + bombR;
             }
-            b.vx = -b.vx * 0.55;
+            b.vx = -b.vx * 0.35;
             hitX = true;
             break;
           }

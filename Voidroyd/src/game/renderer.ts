@@ -7,6 +7,7 @@ import type {
 import {
   BUILD_REACH,
   GRAVITY,
+  MAX_FALL_SPEED,
   PUNCH_RANGE,
   RUNE_SPIN_COST,
   TILE_SIZE,
@@ -761,8 +762,12 @@ function drawLowPolyPlayer(
 
   // Bomb throw charge meter above player
   if (p.bombCharging) {
-    const cbW = 46;
-    const cbH = 6;
+    const cbW = 54;
+    const cbH = 7;
+    ctx.font = '700 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = p.bombCharge > 0.78 ? '#FF3D5A' : '#FFB000';
+    ctx.fillText(`POWER ${Math.round(p.bombCharge * 100)}%`, 0, -40);
     ctx.fillStyle = '#0B0D14';
     ctx.fillRect(-cbW / 2 - 1, -36, cbW + 2, cbH + 2);
     ctx.fillStyle = p.bombCharge > 0.78 ? '#FF3D5A' : '#FFB000';
@@ -1036,22 +1041,22 @@ export function renderGameCanvas(
     // 3. Charged Bomb Trajectory Preview
     if (localPlayer.bombCharging) {
       const charge = localPlayer.bombCharge;
-      const speed = 260 + charge * 560;
-      const lift = 120 + charge * 170;
+      const speed = 210 + charge * 670;
+      const lift = 140 + charge * 180;
       let simX = localPlayer.x + aimDx * 14;
       let simY = localPlayer.y - 6;
       let simVx = aimDx * speed + localPlayer.vx * 0.2;
-      let simVy = aimDy > 0.2 ? aimDy * speed : Math.min(-90, aimDy * speed - lift);
+      let simVy = aimDy > 0.25 ? aimDy * speed : Math.min(-90, aimDy * speed - lift);
 
       ctx.save();
-      for (let step = 0; step < 16; step++) {
-        const tStep = 0.045;
-        simVy = Math.min(720, simVy + GRAVITY * 0.72 * tStep);
+      for (let step = 0; step < 20; step++) {
+        const tStep = 0.042;
+        simVy = Math.min(MAX_FALL_SPEED, simVy + GRAVITY * 0.72 * tStep);
         simX += simVx * tStep;
         simY += simVy * tStep;
-        ctx.fillStyle = charge > 0.78 ? 'rgba(255, 61, 90, 0.78)' : 'rgba(255, 176, 0, 0.75)';
+        ctx.fillStyle = charge > 0.78 ? 'rgba(255, 61, 90, 0.84)' : 'rgba(255, 176, 0, 0.82)';
         ctx.beginPath();
-        ctx.arc(simX, simY, step === 15 ? 4.5 : 2.6, 0, Math.PI * 2);
+        ctx.arc(simX, simY, step === 19 ? 5 : 2.8, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
