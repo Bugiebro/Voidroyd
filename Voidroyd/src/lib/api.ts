@@ -1,8 +1,5 @@
 import type { CharacterId } from '../game/types.ts';
-
-export interface AuthUser {
-  username: string;
-}
+import { getAuthHeaders } from '../user-login/authClient.ts';
 
 export interface LeaderboardRecord {
   username: string;
@@ -12,41 +9,6 @@ export interface LeaderboardRecord {
   roundsWon: number;
   kills: number;
   deaths: number;
-}
-
-// Held strictly in JS memory per secure session guidelines (never stored in localStorage)
-let authToken: string | null = null;
-
-export function clearAuthToken(): void {
-  authToken = null;
-}
-
-export async function registerUser(username: string, password: string): Promise<AuthUser> {
-  const res = await fetch('/api/auth/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
-  });
-  const data = (await res.json()) as { token?: string; user?: AuthUser; error?: string };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Registration failed.');
-  }
-  authToken = data.token;
-  return data.user;
-}
-
-export async function loginUser(username: string, password: string): Promise<AuthUser> {
-  const res = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
-  });
-  const data = (await res.json()) as { token?: string; user?: AuthUser; error?: string };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Login failed.');
-  }
-  authToken = data.token;
-  return data.user;
 }
 
 export async function fetchGlobalLeaderboard(): Promise<LeaderboardRecord[]> {
@@ -65,13 +27,11 @@ export async function recordMatchStatsToServer(stats: {
   kills: number;
   deaths: number;
 }): Promise<void> {
-  if (!authToken) return;
+  const headers = getAuthHeaders();
+  if (!headers) return;
   const res = await fetch('/api/leaderboard/record', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
+    headers,
     body: JSON.stringify(stats),
   });
   if (!res.ok) {

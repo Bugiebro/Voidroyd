@@ -19,17 +19,16 @@ import { GameArena } from './components/GameArena.tsx';
 import { LeaderboardSection } from './components/LeaderboardSection.tsx';
 import { RoomLobbyView, type LobbyMemberInfo } from './components/RoomLobbyView.tsx';
 import { SettingsPanel } from './components/SettingsPanel.tsx';
-import { AuthModal } from './components/AuthModal.tsx';
+import { AuthModal } from './user-login/AuthModal.tsx';
 import { RetroCharacterSprite } from './components/RetroSprites.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { soundEngine } from './lib/audio.ts';
+import { clearAuthToken, type AuthUser } from './user-login/authClient.ts';
 import {
-  clearAuthToken,
   fetchGlobalLeaderboard,
   loadLocalMatchStats,
   recordMatchStatsToServer,
   saveLocalMatchStats,
-  type AuthUser,
   type LeaderboardRecord,
 } from './lib/api.ts';
 

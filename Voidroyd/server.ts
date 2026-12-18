@@ -9,21 +9,15 @@ import type { CharacterId, GameState, PlayerInput } from './src/game/types.ts';
 import { CHARACTER_STATS } from './src/game/constants.ts';
 import { createInitialGameState, startNextRound, stepGameState } from './src/game/engine.ts';
 import { computeBotInput, createEmptyInput, type BotMemory } from './src/game/bot.ts';
+import { createUserLoginsStore, type StoredUser } from './server/userLoginsStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'voidroyd-db.json');
+const userLoginsStore = createUserLoginsStore(DATA_DIR);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-
-interface StoredUser {
-  username: string;
-  usernameLower: string;
-  salt: string;
-  passwordHash: string;
-  createdAt: number;
-}
 
 interface StoredLeaderboardEntry {
   username: string;
@@ -42,21 +36,22 @@ interface VoidroydDb {
 }
 
 function loadDb(): VoidroydDb {
+  let legacyUsers: Record<string, StoredUser> | undefined;
+  let leaderboard: Record<string, StoredLeaderboardEntry> = {};
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     if (fs.existsSync(DB_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<VoidroydDb>;
-      return {
-        users: parsed.users ?? {},
-        leaderboard: parsed.leaderboard ?? {},
-      };
+      legacyUsers = parsed.users;
+      leaderboard = parsed.leaderboard ?? {};
     }
   } catch {
     // fallback to clean db
   }
-  return { users: {}, leaderboard: {} };
+  const users = userLoginsStore.loadAllUsers(legacyUsers);
+  return { users, leaderboard };
 }
 
 const db: VoidroydDb = loadDb();
@@ -66,7 +61,7 @@ function saveDb(): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+    fs.writeFileSync(DB_FILE, JSON.stringify({ leaderboard: db.leaderboard }, null, 2), 'utf8');
   } catch (err) {
     console.error('Failed to persist voidroyd-db.json:', err);
   }
@@ -544,14 +539,16 @@ async function startServer(): Promise<void> {
 
     const salt = crypto.randomBytes(16).toString('hex');
     const passwordHash = hashPassword(rawPass, salt);
-    db.users[key] = {
+    const now = Date.now();
+    userLoginsStore.saveUserAndIndex(db.users, {
       username: rawUser,
       usernameLower: key,
       salt,
       passwordHash,
-      createdAt: Date.now(),
-    };
-    saveDb();
+      createdAt: now,
+      lastLoginAt: now,
+      loginCount: 1,
+    });
 
     const token = signToken(key);
     res.json({ token, user: { username: rawUser } });
@@ -567,6 +564,12 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Invalid username or password.' });
       return;
     }
+
+    const now = Date.now();
+    user.lastLoginAt = now;
+    user.lastLoginAtIso = new Date(now).toISOString();
+    user.loginCount = (user.loginCount ?? 0) + 1;
+    userLoginsStore.saveUserAndIndex(db.users, user);
 
     const token = signToken(key);
     res.json({ token, user: { username: user.username } });
