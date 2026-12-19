@@ -11,7 +11,9 @@ import {
   AIR_JUMP_VELOCITY,
   ARENA_HALF_WIDTH,
   BASE_HP,
+  BOMB_CHARGE_DURATION,
   BOMB_COOLDOWN,
+  BOMB_GRAVITY_FACTOR,
   BUILD_REACH,
   CHARACTER_STATS,
   COYOTE_TIME,
@@ -635,6 +637,25 @@ function computeAimUnit(player: PlayerState, input: PlayerInput): { ax: number; 
   return { ax: player.facing, ay: -0.15 };
 }
 
+export function computeBombLaunch(
+  playerVx: number,
+  ax: number,
+  ay: number,
+  charge: number
+): { vx: number; vy: number; fuse: number; speed: number } {
+  const c = Math.max(0, Math.min(1, charge));
+  const speed = 220 + Math.pow(c, 0.95) * 760;
+  // Progressive upward lift ensures charged horizontal throws clear nearby island cliffs cleanly
+  const lift = 175 + c * 285;
+  const vx = ax * speed + playerVx * 0.2;
+  const vy =
+    ay > 0.35
+      ? ay * speed
+      : Math.min(-140 - c * 140, ay * speed - lift);
+  const fuse = 1.15 + c * 0.9;
+  return { vx, vy, fuse, speed };
+}
+
 export function getBuildPreviewTile(
   state: GameState,
   player: PlayerState,
@@ -1135,26 +1156,24 @@ export function stepGameState(
         p.bombCharge = 0;
       } else if (!p.isBot && input.bombHeld) {
         p.bombCharging = true;
-        p.bombCharge = Math.min(1, p.bombCharge + clampedDt / 0.85);
+        p.bombCharge = Math.min(1, p.bombCharge + clampedDt / BOMB_CHARGE_DURATION);
       } else if ((p.bombCharging && !input.bombHeld) || input.bombPressed) {
-        const charge = p.bombCharging ? p.bombCharge : p.isBot ? 0.4 : 0.1;
+        const charge = p.bombCharging ? p.bombCharge : p.isBot ? 0.4 : 0.08;
         p.bombCharging = false;
         p.bombCharge = 0;
         p.invisTimer = 0;
         const fuseStacks = countRune(p.runes, 'demolition_fuse');
         p.bombCd = BOMB_COOLDOWN * (fuseStacks > 0 ? Math.pow(0.7, fuseStacks) : 1);
         const { ax, ay } = computeAimUnit(p, input);
-        const speed = 210 + charge * 670;
-        const lift = 140 + charge * 180;
-        const throwVy = ay > 0.25 ? ay * speed : Math.min(-90, ay * speed - lift);
+        const launch = computeBombLaunch(p.vx, ax, ay, charge);
         state.bombs.push({
           id: nextUid('bomb'),
           ownerId: p.id,
           x: p.x + ax * 14,
           y: p.y - 6,
-          vx: ax * speed + p.vx * 0.2,
-          vy: throwVy,
-          fuse: 1.25 + charge * 0.55,
+          vx: launch.vx,
+          vy: launch.vy,
+          fuse: launch.fuse,
           radius: 90 + fuseStacks * 26,
           damage: 2 + fuseStacks,
           knockbackMult: p.knightBuffTimer > 0 ? 1.5 : 1.0,
@@ -1337,7 +1356,7 @@ export function stepGameState(
   for (let i = state.bombs.length - 1; i >= 0; i--) {
     const b = state.bombs[i];
     b.fuse -= clampedDt;
-    b.vy = Math.min(MAX_FALL_SPEED, b.vy + GRAVITY * 0.72 * clampedDt);
+    b.vy = Math.min(MAX_FALL_SPEED, b.vy + GRAVITY * BOMB_GRAVITY_FACTOR * clampedDt);
 
     const bombR = 6;
     const bDisp = Math.max(Math.abs(b.vx * clampedDt), Math.abs(b.vy * clampedDt));
@@ -1359,7 +1378,7 @@ export function stepGameState(
             } else if (b.vx < 0) {
               b.x = (gx + 1) * TILE_SIZE + bombR;
             }
-            b.vx = -b.vx * 0.35;
+            b.vx = -b.vx * 0.18;
             hitX = true;
             break;
           }

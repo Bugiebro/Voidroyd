@@ -5,6 +5,7 @@ import type {
   PlayerState,
 } from './types.ts';
 import {
+  BOMB_GRAVITY_FACTOR,
   BUILD_REACH,
   GRAVITY,
   MAX_FALL_SPEED,
@@ -12,7 +13,8 @@ import {
   RUNE_SPIN_COST,
   TILE_SIZE,
 } from './constants.ts';
-import { getBuildPreviewTile, isPvpProtected } from './engine.ts';
+import { computeBombLaunch, getBuildPreviewTile, isPvpProtected } from './engine.ts';
+import { blockKey } from './mapGen.ts';
 import { countRune, RUNES } from './runes.ts';
 import { soundEngine } from '../lib/audio.ts';
 
@@ -762,16 +764,24 @@ function drawLowPolyPlayer(
 
   // Bomb throw charge meter above player
   if (p.bombCharging) {
-    const cbW = 54;
-    const cbH = 7;
+    const c = Math.max(0, Math.min(1, p.bombCharge));
+    const cbW = 62;
+    const cbH = 8;
+    const isMax = c >= 0.98;
+    const barColor = isMax ? '#FF3D5A' : c > 0.55 ? '#FB923C' : '#FFB000';
     ctx.font = '700 10px "IBM Plex Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = p.bombCharge > 0.78 ? '#FF3D5A' : '#FFB000';
-    ctx.fillText(`POWER ${Math.round(p.bombCharge * 100)}%`, 0, -40);
-    ctx.fillStyle = '#0B0D14';
-    ctx.fillRect(-cbW / 2 - 1, -36, cbW + 2, cbH + 2);
-    ctx.fillStyle = p.bombCharge > 0.78 ? '#FF3D5A' : '#FFB000';
-    ctx.fillRect(-cbW / 2, -35, cbW * Math.max(0.08, p.bombCharge), cbH);
+    ctx.fillStyle = 'rgba(11, 13, 20, 0.9)';
+    ctx.fillRect(-cbW / 2 - 4, -49, cbW + 8, 25);
+    ctx.strokeStyle = barColor;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-cbW / 2 - 4, -49, cbW + 8, 25);
+    ctx.fillStyle = barColor;
+    ctx.fillText(isMax ? 'MAX 100%!' : `POWER ${Math.round(c * 100)}%`, 0, -39);
+    ctx.fillStyle = '#1E2638';
+    ctx.fillRect(-cbW / 2, -35, cbW, cbH);
+    ctx.fillStyle = barColor;
+    ctx.fillRect(-cbW / 2, -35, cbW * Math.max(0.08, c), cbH);
   }
 
   ctx.font = '700 11px "IBM Plex Mono", monospace';
@@ -821,7 +831,8 @@ export function renderGameCanvas(
   state: GameState,
   localPlayerId: string,
   localInput: PlayerInput,
-  fx: RenderFx
+  fx: RenderFx,
+  localChargeOverride?: { charging: boolean; charge: number }
 ): void {
   const localPlayer = state.players.find((p) => p.id === localPlayerId) ?? state.players[0];
 
@@ -1038,26 +1049,78 @@ export function renderGameCanvas(
       }
       ctx.restore();
     }
-    // 3. Charged Bomb Trajectory Preview
-    if (localPlayer.bombCharging) {
-      const charge = localPlayer.bombCharge;
-      const speed = 210 + charge * 670;
-      const lift = 140 + charge * 180;
+    // 3. Charged Bomb Trajectory Preview (uses exact computeBombLaunch + block collision stop)
+    const isChargingVisual = localChargeOverride?.charging || localPlayer.bombCharging;
+    const visualCharge = localChargeOverride?.charging
+      ? Math.max(localChargeOverride.charge, localPlayer.bombCharging ? localPlayer.bombCharge : 0)
+      : localPlayer.bombCharge;
+    if (isChargingVisual) {
+      const charge = Math.max(0, Math.min(1, visualCharge));
+      const launch = computeBombLaunch(localPlayer.vx, aimDx, aimDy, charge);
       let simX = localPlayer.x + aimDx * 14;
       let simY = localPlayer.y - 6;
-      let simVx = aimDx * speed + localPlayer.vx * 0.2;
-      let simVy = aimDy > 0.25 ? aimDy * speed : Math.min(-90, aimDy * speed - lift);
+      const simVx = launch.vx;
+      let simVy = launch.vy;
 
       ctx.save();
-      for (let step = 0; step < 20; step++) {
-        const tStep = 0.042;
-        simVy = Math.min(MAX_FALL_SPEED, simVy + GRAVITY * 0.72 * tStep);
+      // Glowing held bomb preview at launch point
+      const orbColor = charge >= 0.98 ? '#FF3D5A' : charge > 0.55 ? '#FB923C' : '#FFB000';
+      ctx.fillStyle = orbColor;
+      ctx.beginPath();
+      ctx.arc(simX, simY, 5.5 + charge * 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0B0D14';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // If PvP predicted charge started before server packet arrived, show floating meter too
+      if (!localPlayer.bombCharging) {
+        const cbW = 62;
+        const isMax = charge >= 0.98;
+        ctx.font = '700 10px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(11, 13, 20, 0.9)';
+        ctx.fillRect(localPlayer.x - cbW / 2 - 4, localPlayer.y - 89, cbW + 8, 25);
+        ctx.strokeStyle = orbColor;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(localPlayer.x - cbW / 2 - 4, localPlayer.y - 89, cbW + 8, 25);
+        ctx.fillStyle = orbColor;
+        ctx.fillText(isMax ? 'MAX 100%!' : `POWER ${Math.round(charge * 100)}%`, localPlayer.x, localPlayer.y - 79);
+        ctx.fillStyle = '#1E2638';
+        ctx.fillRect(localPlayer.x - cbW / 2, localPlayer.y - 75, cbW, 8);
+        ctx.fillStyle = orbColor;
+        ctx.fillRect(localPlayer.x - cbW / 2, localPlayer.y - 75, cbW * Math.max(0.08, charge), 8);
+      }
+
+      const maxSteps = 28;
+      const tStep = 0.04;
+      let hitBlock = false;
+      for (let step = 0; step < maxSteps; step++) {
+        simVy = Math.min(MAX_FALL_SPEED, simVy + GRAVITY * BOMB_GRAVITY_FACTOR * tStep);
         simX += simVx * tStep;
         simY += simVy * tStep;
-        ctx.fillStyle = charge > 0.78 ? 'rgba(255, 61, 90, 0.84)' : 'rgba(255, 176, 0, 0.82)';
+        const gx = Math.floor(simX / TILE_SIZE);
+        const gy = Math.floor(simY / TILE_SIZE);
+        if (state.blocks[blockKey(gx, gy)]) {
+          hitBlock = true;
+          ctx.strokeStyle = orbColor;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(simX, simY, 8, 0, Math.PI * 2);
+          ctx.stroke();
+          break;
+        }
+        ctx.fillStyle = charge >= 0.98 ? 'rgba(255, 61, 90, 0.9)' : charge > 0.55 ? 'rgba(251, 146, 60, 0.88)' : 'rgba(255, 176, 0, 0.86)';
         ctx.beginPath();
-        ctx.arc(simX, simY, step === 19 ? 5 : 2.8, 0, Math.PI * 2);
+        ctx.arc(simX, simY, step === maxSteps - 1 ? 5.5 : 3.0, 0, Math.PI * 2);
         ctx.fill();
+      }
+      if (!hitBlock) {
+        ctx.strokeStyle = orbColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(simX, simY, 8, 0, Math.PI * 2);
+        ctx.stroke();
       }
       ctx.restore();
     }

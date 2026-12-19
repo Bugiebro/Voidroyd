@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { CharacterId, GameState, PlayerInput } from '../game/types.ts';
 import {
+  BOMB_CHARGE_DURATION,
   BOMB_COOLDOWN,
   CHARACTER_ORDER,
   CHARACTER_STATS,
@@ -91,7 +92,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const matchReportedRef = useRef(false);
 
   const downKeysRef = useRef<Set<string>>(new Set());
-  const shiftDownRef = useRef(false);
+  const shiftLeftRef = useRef(false);
+  const shiftRightRef = useRef(false);
+  const shiftGenericRef = useRef(false);
+  const localChargeRef = useRef({ charging: false, charge: 0 });
+  const lastHudChargingRef = useRef(false);
   const mouseScreenRef = useRef({ sx: 0, sy: 0, active: false });
   const lastHudPhaseRef = useRef<string | null>(null);
   const inputStateRef = useRef<PlayerInput>(createEmptyInput());
@@ -126,7 +131,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const resetHeldInputs = () => {
     downKeysRef.current.clear();
-    shiftDownRef.current = false;
+    shiftLeftRef.current = false;
+    shiftRightRef.current = false;
+    shiftGenericRef.current = false;
+    localChargeRef.current = { charging: false, charge: 0 };
     inputStateRef.current.left = false;
     inputStateRef.current.right = false;
     inputStateRef.current.up = false;
@@ -240,7 +248,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, selectedCharacter, botCount, localPlayerId, playerName]);
 
-  // Keyboard & window focus listeners (prevents movement lock bug on blur / tab switch / contextmenu)
+  // Keyboard & window focus listeners (prevents movement lock & dropped Shift holds)
   useEffect(() => {
     const updateHeldDirections = () => {
       const keys = downKeysRef.current;
@@ -250,11 +258,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
       inp.up = keys.has('KeyW') || keys.has('ArrowUp');
       inp.down = keys.has('KeyS') || keys.has('ArrowDown');
       inp.bombHeld =
-        shiftDownRef.current ||
+        shiftLeftRef.current ||
+        shiftRightRef.current ||
+        shiftGenericRef.current ||
         keys.has('ShiftLeft') ||
         keys.has('ShiftRight') ||
         keys.has('KeyG');
     };
+
+    const isShiftEvent = (e: KeyboardEvent): boolean =>
+      e.code === 'ShiftLeft' ||
+      e.code === 'ShiftRight' ||
+      e.key === 'Shift' ||
+      e.key === 'ShiftLeft' ||
+      e.key === 'ShiftRight';
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
@@ -265,18 +282,28 @@ export const GameArena: React.FC<GameArenaProps> = ({
         return;
       }
 
-      const isShiftKey =
-        e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift';
-      if (isShiftKey || e.shiftKey) {
-        shiftDownRef.current = true;
+      const modShift = e.shiftKey || (typeof e.getModifierState === 'function' && e.getModifierState('Shift'));
+      if (e.code === 'ShiftLeft') {
+        shiftLeftRef.current = true;
+      } else if (e.code === 'ShiftRight') {
+        shiftRightRef.current = true;
+      } else if (isShiftEvent(e)) {
+        if (e.location === 2) shiftRightRef.current = true;
+        else if (e.location === 1) shiftLeftRef.current = true;
+        else shiftGenericRef.current = true;
+      } else if (modShift) {
+        // Catch Shift if pressed just before focus entered the window
+        if (!shiftLeftRef.current && !shiftRightRef.current) {
+          shiftGenericRef.current = true;
+        }
       }
 
       const keys = downKeysRef.current;
-      const firstPress = !keys.has(e.code);
+      const firstPress = !e.code || !keys.has(e.code);
       if (e.code) keys.add(e.code);
       updateHeldDirections();
 
-      if (!firstPress) return;
+      if (!firstPress || e.repeat) return;
 
       if (e.code === 'Space' || e.code === 'KeyW' || e.code === 'ArrowUp') {
         pendingEdgesRef.current.jumpPressed = true;
@@ -298,11 +325,34 @@ export const GameArena: React.FC<GameArenaProps> = ({
     const onKeyUp = (e: KeyboardEvent) => {
       const wasBomb = inputStateRef.current.bombHeld;
       if (e.code) downKeysRef.current.delete(e.code);
-      if (!e.shiftKey) {
-        shiftDownRef.current = false;
-        downKeysRef.current.delete('ShiftLeft');
-        downKeysRef.current.delete('ShiftRight');
+
+      // Only release Shift flags on actual Shift keyup events — never let releasing A/D/W/Space cancel a charge!
+      if (e.code === 'ShiftLeft') {
+        shiftLeftRef.current = false;
+        if (!e.shiftKey) {
+          shiftRightRef.current = false;
+          shiftGenericRef.current = false;
+          downKeysRef.current.delete('ShiftRight');
+        }
+      } else if (e.code === 'ShiftRight') {
+        shiftRightRef.current = false;
+        if (!e.shiftKey) {
+          shiftLeftRef.current = false;
+          shiftGenericRef.current = false;
+          downKeysRef.current.delete('ShiftLeft');
+        }
+      } else if (isShiftEvent(e)) {
+        shiftGenericRef.current = false;
+        if (e.location === 2) shiftRightRef.current = false;
+        else if (e.location === 1) shiftLeftRef.current = false;
+        if (!e.shiftKey) {
+          shiftLeftRef.current = false;
+          shiftRightRef.current = false;
+          downKeysRef.current.delete('ShiftLeft');
+          downKeysRef.current.delete('ShiftRight');
+        }
       }
+
       updateHeldDirections();
       if (wasBomb && !inputStateRef.current.bombHeld) {
         // Ensures even an ultra-fast tap between frames throws cleanly
@@ -320,13 +370,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
     };
@@ -439,10 +489,21 @@ export const GameArena: React.FC<GameArenaProps> = ({
           }
         }
 
+        const localP = gs.players.find((p) => p.id === localPlayerId);
+        const chargingNow = Boolean(localP?.bombCharging);
+        localChargeRef.current = {
+          charging: chargingNow,
+          charge: localP?.bombCharge ?? 0,
+        };
         hudSyncAccum += dt;
-        if (hudSyncAccum >= 0.065 || gs.phase !== lastHudPhaseRef.current) {
+        if (
+          hudSyncAccum >= 0.065 ||
+          gs.phase !== lastHudPhaseRef.current ||
+          chargingNow !== lastHudChargingRef.current
+        ) {
           hudSyncAccum = 0;
           lastHudPhaseRef.current = gs.phase;
+          lastHudChargingRef.current = chargingNow;
           setHudState({ ...gs });
         }
       } else if (mode === 'pvp') {
@@ -477,6 +538,28 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
       const activeState =
         mode === 'pve' || mode === 'tutorial' ? localStateRef.current : remoteStateRef.current;
+
+      // Zero-latency local charge visual prediction for PvP
+      if (mode === 'pvp' && activeState) {
+        const meNet = activeState.players.find((p) => p.id === localPlayerId);
+        if (
+          meNet &&
+          meNet.alive &&
+          activeState.phase === 'FIGHTING' &&
+          meNet.bombCd <= 0 &&
+          frameInput.bombHeld
+        ) {
+          const nextCharge = Math.min(
+            1,
+            (localChargeRef.current.charging ? localChargeRef.current.charge : meNet.bombCharge) +
+              dt / BOMB_CHARGE_DURATION
+          );
+          localChargeRef.current = { charging: true, charge: nextCharge };
+        } else {
+          localChargeRef.current = { charging: false, charge: 0 };
+        }
+      }
+
       if (activeState && activeState.phase === 'MATCH_OVER' && !matchReportedRef.current) {
         matchReportedRef.current = true;
         const me = activeState.players.find((p) => p.id === localPlayerId);
@@ -507,7 +590,16 @@ export const GameArena: React.FC<GameArenaProps> = ({
         if (ctx) {
           ctx.save();
           ctx.scale(dpr, dpr);
-          renderGameCanvas(ctx, rect.width, rect.height, activeState, localPlayerId, frameInput, fx);
+          renderGameCanvas(
+            ctx,
+            rect.width,
+            rect.height,
+            activeState,
+            localPlayerId,
+            frameInput,
+            fx,
+            localChargeRef.current
+          );
           ctx.restore();
         }
       }
@@ -520,7 +612,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, localPlayerId]);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const syncMouseAim = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -529,6 +621,17 @@ export const GameArena: React.FC<GameArenaProps> = ({
     inputStateRef.current.aimX = sx - rect.width / 2 + fx.camX;
     inputStateRef.current.aimY = sy - rect.height / 2 + fx.camY;
     inputStateRef.current.hasAim = true;
+    // Catch Shift modifier if held before focus entered the preview iframe
+    if (e.shiftKey || (typeof e.getModifierState === 'function' && e.getModifierState('Shift'))) {
+      if (!shiftLeftRef.current && !shiftRightRef.current) {
+        shiftGenericRef.current = true;
+      }
+      inputStateRef.current.bombHeld = true;
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    syncMouseAim(e);
   };
 
   const handleMouseLeave = () => {
@@ -537,7 +640,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    handleMouseMove(e);
+    e.currentTarget.focus();
+    syncMouseAim(e);
     if (e.button === 0) {
       pendingEdgesRef.current.punchPressed = true;
     } else if (e.button === 2) {
@@ -622,11 +726,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
       {/* Main 60fps Canvas */}
       <canvas
         ref={canvasRef}
+        tabIndex={0}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         onMouseDown={handleMouseDown}
         onContextMenu={(e) => e.preventDefault()}
-        className="w-full h-full block cursor-crosshair"
+        className="w-full h-full block cursor-crosshair focus:outline-none"
       />
 
       {crtScanlines && <div className="pointer-events-none fixed inset-0 z-40 crt-scanlines" />}

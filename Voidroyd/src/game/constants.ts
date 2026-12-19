@@ -27,6 +27,8 @@ export const PUNCH_BASE_DAMAGE = 1;
 export const PUNCH_BASE_KNOCKBACK = 430;
 
 export const BOMB_COOLDOWN = 5.2;
+export const BOMB_CHARGE_DURATION = 0.85;
+export const BOMB_GRAVITY_FACTOR = 0.72;
 export const BUILD_REACH = 180;
 export const RUNE_SPIN_COST = 2;
 export const MAX_BLOCKS_CARRY = 40;
